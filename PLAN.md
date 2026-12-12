@@ -252,6 +252,28 @@ cache. At 226 dpi a 14 × 28 px cell gives roughly 96 columns × 40 rows of
 content above the input panel. Proportional text for prose is a later
 refinement: same protocol, host-side metrics table.
 
+### Markdown
+
+Claude replies in Markdown, and raw `**`, `#` and backticks would be noise on
+the page. The host parses each reply (incrementally, as it streams) and the
+layout emits styled blocks; the tablet never sees Markdown syntax.
+
+| Markdown | On the page |
+|---|---|
+| Headings | Bold, larger size for `#`/`##`, blank row above |
+| `**bold**`, `*italic*` | Bold; italic shown as underline (one font family in the MVP) |
+| `inline code` | Inverted or boxed run, markers removed |
+| Fenced code | `code` block: rule above and below, language tag, no wrapping of indentation |
+| Lists, nested lists | Hanging indent with `•` / numbers |
+| Block quotes | Left bar |
+| Links | Link text, underlined; URL dropped unless it is the text |
+| Tables | Column-aligned in the cell grid; too wide falls back to one row per record |
+| Rules | `rule` block |
+
+While a reply is still streaming, an unclosed marker (a lone `**` or an open
+fence) is rendered as if it were closed at the end of the text so far, so
+markers never flash on screen and get erased.
+
 ### Screen regions (portrait, 1404 × 1872)
 
 | Region | Height | Content |

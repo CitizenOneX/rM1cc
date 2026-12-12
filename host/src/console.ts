@@ -4,7 +4,8 @@
 //   node src/console.ts [working-directory]
 //
 // Type a prompt and press Enter. During a permission prompt, answer 1/2/3.
-// Commands: /mode <default|acceptEdits|plan>, /stop (interrupt), /quit.
+// Commands: /mode <default|acceptEdits|plan>, /stop (interrupt), /quit or /exit.
+// Ctrl+C interrupts a running turn; when idle, or pressed twice, it quits.
 
 import * as readline from "node:readline";
 import { resolve } from "node:path";
@@ -91,6 +92,7 @@ async function requestPermission(req: PermissionRequest): Promise<PermissionResu
   return { behavior: "deny", message: note || "The user denied this action." };
 }
 
+let busy = false;
 const session = new Session({
   cwd,
   events: {
@@ -100,7 +102,10 @@ const session = new Session({
       midLine = !delta.endsWith("\n");
     },
     onToolUse: (name, input) => say(`[tool] ${name} ${summarise(name, input as Record<string, unknown>).split("\n")[0]}`),
-    onTurnEnd: (i) => say(`[turn ${i.ok ? "done" : `ended: ${i.detail}`} in ${(i.durationMs / 1000).toFixed(1)}s]`),
+    onTurnEnd: (i) => {
+      busy = false;
+      say(`[turn ${i.ok ? "done" : `ended: ${i.detail}`} in ${(i.durationMs / 1000).toFixed(1)}s]`);
+    },
     requestPermission,
   },
 });
@@ -114,7 +119,7 @@ rl.on("line", (line) => {
   }
   const text = line.trim();
   if (text === "") return;
-  if (text === "/quit") return void session.close();
+  if (text === "/quit" || text === "/exit") return void session.close();
   if (text === "/stop") return void session.interrupt();
   if (text.startsWith("/mode ")) {
     const mode = text.slice(6).trim() as PermissionMode;
@@ -123,11 +128,22 @@ rl.on("line", (line) => {
       (e) => say(`[mode change failed: ${e}]`),
     );
   }
+  if (text.startsWith("/")) return say(`[unknown command ${text.split(" ")[0]}; commands: /mode /stop /quit]`);
+  busy = true;
   session.send(text);
+});
+// Ctrl+C: interrupt a running turn; when idle (or pressed twice), quit.
+let lastSigint = 0;
+rl.on("SIGINT", () => {
+  const now = Date.now();
+  if (!busy || now - lastSigint < 2000) return void session.close();
+  lastSigint = now;
+  say("[interrupting; Ctrl+C again to quit]");
+  void session.interrupt();
 });
 rl.on("close", () => session.close());
 
-say(`rm1cc console. cwd=${cwd}. Type a prompt; /quit to exit.`);
+say(`rm1cc console. cwd=${cwd}. Type a prompt; /quit or Ctrl+C to exit.`);
 try {
   await session.run();
 } catch (e) {
