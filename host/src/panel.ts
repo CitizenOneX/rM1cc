@@ -266,6 +266,7 @@ export class Panel {
         this.#strokes = 0;
         this.#awaitingStrokes = false;
         if (this.#writer) this.#writer.strokes = 0;
+        this.#last = null; // the new renderer does not hold that stroke
         this.#send();
       } else if (m.t === "tap") this.#tap(m.key);
       else if (m.t === "key" && m.key === "home") this.toggleWriter();
@@ -300,7 +301,10 @@ export class Panel {
 
   /** Open or close the writing panel. What was written is kept. */
   toggleWriter(): void {
+    // Not under a question: the change would only show, unasked, once it was answered.
+    if (this.#open) return;
     if (this.#writer && this.#answer) return this.#endAnswer(null);
+    this.#last = null;
     this.#writer = this.#writer ? null : { mode: "abc", draft: this.#draft, strokes: this.#strokes };
     if (!this.#open) this.#send();
   }
@@ -313,6 +317,8 @@ export class Panel {
    */
   compose(title: string, signal?: AbortSignal): Promise<string | null> {
     if (this.#answer) this.#endAnswer(null);
+    if (signal?.aborted) return Promise.resolve(null);
+    this.#last = null;
     return new Promise((resolve) => {
       this.#answer = { resolve, saved: this.#draft };
       this.#draft = { text: "", shift: 0 };
@@ -339,6 +345,7 @@ export class Panel {
    */
   choose(spec: Prompt, signal?: AbortSignal): Promise<string | null> {
     this.dismiss();
+    if (signal?.aborted) return Promise.resolve(null);
     return new Promise((resolve) => {
       this.#open = { spec, seq: ++this.#seq, resolve };
       signal?.addEventListener("abort", () => this.#open?.resolve === resolve && this.dismiss(), { once: true });
@@ -373,6 +380,7 @@ export class Panel {
     if (!w) return;
     if (key.startsWith("s:")) {
       w.draft.text += key.slice(2);
+      this.#last = null;
       return this.#sendRows(false);
     }
     if (key.startsWith("f:") && this.#last) {
@@ -420,7 +428,9 @@ export class Panel {
   #glyph(name: string, stroke = false): void {
     const w = this.#writer;
     if (!w || this.#open) return;
-    if (stroke) this.#last = { before: { ...w.draft } };
+    // Fix puts back the text from before the last stroke, so it is only
+    // offered while that stroke is the last thing that changed the text.
+    this.#last = stroke ? { before: { ...w.draft } } : null;
     const header = w.draft.shift;
     const hadNote = w.note !== undefined;
     const next = applyGlyph(w.draft, name);

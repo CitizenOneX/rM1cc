@@ -226,3 +226,44 @@ test("compose: a written answer, with the prompt being drafted put aside", async
   say({ t: "tap", key: "w:send" });
   assert.deepEqual(sent, ["x"]);
 });
+
+test("Fix is only offered for the stroke that last changed the text", async () => {
+  const t = fake();
+  const p = new Panel(t, { onSoftKey: () => {}, onCovered: () => {}, onSubmit: () => {} });
+  t.hello();
+  const say = (m: object) => t.emit("message", m);
+  const lastPanel = () => t.sent.filter((m) => m.t === "panel").at(-1) as Extract<HostMsg, { t: "panel" }>;
+  const offered = () => lastPanel().keys.some((k) => k.id === "f:a");
+  say({ t: "tap", key: "write" });
+  say({ t: "glyph", name: "h" });
+  say({ t: "tap", key: "w:space" }); // a key edit after the stroke
+  say({ t: "tap", key: "w:fix" });
+  assert.equal(offered(), false);
+  // A stroke in the draft is not "the last stroke" of an answer being composed.
+  say({ t: "glyph", name: "i" });
+  const answer = p.compose("your answer");
+  say({ t: "tap", key: "w:fix" });
+  assert.equal(offered(), false);
+  say({ t: "tap", key: "w:close" });
+  assert.equal(await answer, null);
+});
+
+test("a prompt: Write and Home wait, and a withdrawn request is not shown", async () => {
+  const t = fake();
+  const p = new Panel(t, { onSoftKey: () => {}, onCovered: () => {}, onSubmit: () => {} });
+  t.hello();
+  const spec = { title: "Allow Bash?", body: "$ ls", layout: "row" as const, choices: [{ id: "1", label: "Allow" }] };
+  const gone = new AbortController();
+  gone.abort();
+  const before = t.sent.length;
+  assert.equal(await p.choose(spec, gone.signal), null);
+  assert.equal(await p.compose("why not", gone.signal), null);
+  assert.equal(t.sent.length, before);
+  assert.equal(p.promptOpen, false);
+  const pick = p.choose(spec);
+  t.emit("message", { t: "tap", key: "write" });
+  t.emit("message", { t: "key", key: "home" });
+  assert.equal(p.writing, false);
+  p.dismiss();
+  assert.equal(await pick, null);
+});

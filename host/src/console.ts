@@ -82,7 +82,8 @@ function summarise(toolName: string, input: Record<string, unknown>): string {
     case "WebFetch":
       return s(input.url);
     default:
-      return JSON.stringify(input, null, 2).slice(0, 600);
+      // One line (the first line is used as the note), and never half a character.
+      return JSON.stringify(input).slice(0, 600).replace(/[\uD800-\uDBFF]$/, "");
   }
 }
 
@@ -103,6 +104,7 @@ async function askBoth(
   tabletPrompt: Prompt,
   signal: AbortSignal,
 ): Promise<{ line: string } | { tap: string } | null> {
+  if (signal.aborted) return null;
   const mine = new AbortController();
   const stop = () => mine.abort();
   signal.addEventListener("abort", stop, { once: true });
@@ -152,7 +154,10 @@ async function answerQuestions(req: PermissionRequest): Promise<PermissionResult
       }
       if (answer.tap === "other") {
         const written = (await panel?.compose("your answer", req.signal)) ?? null;
-        if (written === null) continue; // closed without answering: show the question again
+        if (written === null) {
+          if (req.signal.aborted) return { behavior: "deny", message: "Request was cancelled." };
+          continue; // closed without answering: show the question again
+        }
         say(`(tablet: ${written})`);
         answers[q.question] = written;
         break;
@@ -263,6 +268,7 @@ function startTablet(): void {
       }
       if (m.glyphs) transcript.setCoverage(new Coverage(m.glyphs));
       transcript.setWidth(m.cols);
+      view?.invalidate();
     } else if (m.t === "status") {
       // Shown only when it matters: the bar is short.
       const next = m.battery <= 20 && !m.charging ? `batt ${m.battery}%` : "";
@@ -282,6 +288,10 @@ const setStatus = (text: string) => {
 };
 
 let busy = false;
+/** Prompts sent whose turns have not ended: one sent mid-turn runs as a turn of its own. */
+let outstanding = 0;
+/** The permission request or question being answered; the next one waits for it. */
+let asking: Promise<unknown> = Promise.resolve();
 /** Set when the user asked for the running turn to stop, so its ending is not reported as an error. */
 let interrupting = false;
 function interrupt(): Promise<unknown> {
@@ -310,11 +320,12 @@ const session = new Session({
       say(`[tool] ${name} ${what}`);
     },
     onTurnEnd: (i) => {
-      busy = false;
+      outstanding = Math.max(0, outstanding - 1);
+      busy = outstanding > 0;
       transcript.endAssistant();
       const how = i.ok ? "ready" : interrupting ? "interrupted" : `stopped: ${i.detail}`;
       interrupting = false;
-      setStatus(how);
+      setStatus(busy ? "working…" : how);
       if (view) {
         // Let the last update land before reading the numbers.
         const v = view;
@@ -326,12 +337,17 @@ const session = new Session({
       say(`[turn ${i.ok ? "done" : how === "interrupted" ? "interrupted" : `ended: ${i.detail}`} in ${(i.durationMs / 1000).toFixed(1)}s]`);
     },
     requestPermission: async (req) => {
-      setStatus(req.toolName === "AskUserQuestion" ? "waiting for your answer" : `waiting: allow ${req.toolName}?`);
-      try {
-        return await requestPermission(req);
-      } finally {
-        setStatus("working…");
-      }
+      // One question at a time: there is one input line and one panel.
+      const mine = asking.then(async () => {
+        setStatus(req.toolName === "AskUserQuestion" ? "waiting for your answer" : `waiting: allow ${req.toolName}?`);
+        try {
+          return await requestPermission(req);
+        } finally {
+          setStatus("working…");
+        }
+      });
+      asking = mine.catch(() => {});
+      return mine;
     },
   },
 });
@@ -356,6 +372,7 @@ function handleLine(text: string, images: Buffer[] = []): void {
     return setMode(text.slice(6).trim() as PermissionMode);
   }
   if (text.startsWith("/")) return say(`[unknown command ${text.split(" ")[0]}; commands: /mode /stop /tablet /quit]`);
+  outstanding++;
   busy = true;
   transcript.addUser(images.length > 0 ? `${text}${text ? " " : ""}[drawing]` : text);
   tabletStatus = "working…";

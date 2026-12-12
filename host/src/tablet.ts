@@ -25,8 +25,7 @@ type Events = {
 
 /** ssh's own exit status for "could not connect". */
 const SSH_UNREACHABLE = 255;
-/** A renderer that dies this soon after starting, this many times running, is not retried. */
-const QUICK_MS = 10_000;
+/** A renderer that ends without ever saying hello, this many times running, is not retried. */
 const MAX_QUICK_FAILURES = 3;
 
 export class Tablet extends EventEmitter<Events> {
@@ -55,11 +54,15 @@ export class Tablet extends EventEmitter<Events> {
     if (this.#retry) clearTimeout(this.#retry);
     this.#retry = null;
     this.#wanted = true;
-    const child = spawn("ssh", ["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", this.#host, "/home/root/rm1cc/launch", "rm1cc"], {
-      stdio: ["pipe", "pipe", "pipe"],
-    });
+    const child = spawn(
+      "ssh",
+      // ServerAlive*: notice a link that died silently (Wi-Fi, a pulled cable) within about 15 s.
+      ["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3", this.#host, "/home/root/rm1cc/launch", "rm1cc"],
+      { stdio: ["pipe", "pipe", "pipe"] },
+    );
     this.#child = child;
-    const started = Date.now();
+    let saidHello = false;
+    let ended = false;
     let stderr = "";
     let bye: string | null = null;
     const decoder = new FrameDecoder();
@@ -69,6 +72,7 @@ export class Tablet extends EventEmitter<Events> {
           if (trace) console.error(`[tablet >] ${JSON.stringify(msg).slice(0, 200)}`);
           if (msg.t === "bye") bye = msg.reason;
           if (msg.t === "hello") {
+            saidHello = true;
             this.#delay = 3000;
             this.#announcedDown = false;
           }
@@ -83,7 +87,9 @@ export class Tablet extends EventEmitter<Events> {
       stderr += chunk.toString("utf8");
     });
     child.stdin!.on("error", () => {}); // a dead link is reported by "exit"
-    child.on("exit", (code) => {
+    const onEnd = (code: number | string | null) => {
+      if (ended) return;
+      ended = true;
       if (this.#child === child) this.#child = null;
       // systemd prints a harmless "changed on disk" warning for xochitl.
       const notes = stderr
@@ -91,9 +97,10 @@ export class Tablet extends EventEmitter<Events> {
         .filter((l) => l.trim() !== "" && !l.startsWith("Warning: The unit file"))
         .join("; ");
       const reason = `ssh exited with ${code}${notes ? `: ${notes}` : ""}`;
-      // Leaving with the button chord is a decision, not a fault.
-      if (!this.#wanted || bye === "exit chord") return void this.emit("close", reason);
-      if (code !== SSH_UNREACHABLE && Date.now() - started < QUICK_MS) {
+      // The renderer saying goodbye (the button chord, a protocol it does
+      // not speak) is a decision, not a fault: trying again would not help.
+      if (!this.#wanted || bye !== null) return void this.emit("close", reason);
+      if (code !== SSH_UNREACHABLE && !saidHello) {
         if (++this.#quickFailures >= MAX_QUICK_FAILURES) {
           this.#quickFailures = 0;
           return void this.emit("close", `giving up after repeated failures; last: ${reason}`);
@@ -105,6 +112,11 @@ export class Tablet extends EventEmitter<Events> {
       this.#announcedDown = true;
       this.#retry = setTimeout(() => this.connect(), this.#delay);
       this.#delay = Math.min(this.#delay * 2, 15_000);
+    };
+    child.on("exit", onEnd);
+    child.on("error", (e) => {
+      stderr += `${e.message}\n`;
+      onEnd("an error");
     });
     this.send({ t: "hello", proto: PROTO_VERSION });
   }
