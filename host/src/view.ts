@@ -87,7 +87,7 @@ export class View {
     this.#page = page;
     const want = pages[page]!;
     // The arrow says there is more to read after this page.
-    const right = `${page + 1}/${pages.length}${page < pages.length - 1 ? " ▸" : ""}`;
+    const right = `${page + 1}/${pages.length}${page < pages.length - 1 ? " ▶" : ""}`;
     const statusKey = `${status}\n${right}`;
 
     if (!this.#shown || this.#shown.page !== page) {
