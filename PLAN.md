@@ -368,8 +368,10 @@ than escape sequences.
 | ↑ ↓ | Prompt history | — | Move highlight |
 | ← → | Cursor in the input line | — | Move highlight |
 
-Hardware buttons: Left/Right page the transcript, Home toggles the panel
-(hold 2 s: exit to xochitl), Power suspends.
+Hardware buttons: Left/Right page the transcript, Home toggles the panel,
+Left+Right held together for 2 s exits to xochitl, Power suspends. Home is
+never part of a hold gesture: Home held while the tablet powers on puts the
+SoC into USB recovery mode.
 
 Key presses invert the key locally with DU before the host hears about them.
 
@@ -511,8 +513,14 @@ No Toltec, no launcher install, nothing written to the root filesystem.
   `ExecStopPost` runs however the renderer ends (clean exit, crash, kill), so
   xochitl always comes back. A clean stop also avoids xochitl's 60 s watchdog,
   which rules out simply pausing it.
-- **Return**: hold Home for 2 s, tap **Return to reMarkable** on the
+- **Return**: hold Left+Right for 2 s, tap **Return to reMarkable** on the
   disconnected card, end the session with Ctrl+C twice, or stop the host.
+- **Start-rate limit.** `xochitl.service` allows 4 starts per 10 minutes.
+  One more and the start fails, which runs `remarkable-fail.sh`: normally a
+  reboot, but right after an OS update that script can switch to the fallback
+  partition. The launcher therefore runs `systemctl reset-failed xochitl`
+  before every restart. (Found the hard way on 2026-12-12: repeated test
+  runs tripped the limit and the tablet rebooted.)
 - **If everything hangs**: hold Power to reboot. Nothing of ours starts at
   boot, so the tablet comes up stock.
 - **While xochitl is stopped** we take over what it normally does: Power
@@ -552,7 +560,7 @@ Each ends with something you can see on the device.
 | # | Milestone | Demo | Needs from you |
 |---|---|---|---|
 | M0 | Toolchain and a read-only probe: static Rust binary prints framebuffer info and live pen/touch/button events mapped to screen pixels. xochitl untouched | Draw on the tablet in xochitl; coordinates scroll past in the Mac terminal | — |
-| M1 | Take the screen and give it back: launcher, test card with DU / A2 / GL16 / GC16 patches, measured latency per waveform, Home-hold exit | Test card appears; numbers printed; xochitl returns | — |
+| M1 | Take the screen and give it back: launcher, test card with DU / A2 / GL16 / GC16 patches, measured latency per waveform, button-chord exit | Test card appears; numbers printed; xochitl returns | — |
 | M2 | Host skeleton: Agent SDK session on the Ultra login, API key verified absent, streamed text and `canUseTool` on the Mac console | Ask a question in the terminal, approve a Bash call | Confirm `claude` is logged in with Ultra |
 | M3 | Protocol and static pages: host lays out a canned transcript, tablet renders it, hardware buttons page | Flip through a multi-page transcript | — |
 | M4 | Live streaming: Claude's reply appears on the tablet as it is generated; batching and ghost-cleanup policy tuned from `ack` timings | Type a prompt on the Mac, read the answer on e-ink | — |
@@ -582,7 +590,8 @@ transport, proportional and anti-aliased text, on-device launch.
 | Plan usage limits | A long agentic session draws on the same Ultra limits as your other Claude Code use | Show usage/limit errors on the status bar |
 | Handwriting accuracy | Graffiti has a learning curve and is weak on code symbols | Per-user template training; symbol soft keys when needed; the free-writing box sidesteps recognition by sending an image |
 | USB link on the Mac | Today the USB network interface did not appear because the Mac was locked when the tablet was plugged in; macOS ignored the new interface | A small helper re-enumerates the USB device (no sudo); the daemon detects the missing interface and says what to do |
-| Being stranded outside xochitl | Renderer hang with no host | `ExecStopPost` restart, disconnected-card timeout, Home-hold exit, reboot always returns to stock |
+| USB recovery mode by accident | Home held during power-on puts the SoC in serial-download mode: blank to the user, stale image on screen, no network. Happened once in M1 | No hold gestures on Home; recover by holding Power ~10 s, then pressing Power once |
+| Being stranded outside xochitl | Renderer hang with no host | `ExecStopPost` restart, disconnected-card timeout, Left+Right exit, reboot always returns to stock |
 
 ---
 

@@ -1,5 +1,5 @@
 //! M1 test card: draws one patch per waveform, times each refresh, then
-//! waits for a 2-second hold of the Home button (or a timeout) and exits.
+//! waits for Left+Right held together for 2 seconds (or a timeout) and exits.
 //! Run it through tools/launch so xochitl is stopped first and restarted
 //! afterwards.
 //!
@@ -8,7 +8,7 @@
 //! Rows, top to bottom:
 //!   1 DU         black/white bars
 //!   2 A2         black/white bars
-//!   3 GL16       16-step grey ramp
+//!   3 mode 5     16-step grey ramp ("GL16" in the libraries; slow and wrong here)
 //!   4 GC16       16-step grey ramp
 //!   5 GC16_FAST  16-step grey ramp
 //!   6 DU x10     small pen-sized squares (average)
@@ -111,15 +111,23 @@ fn small_squares(fb: &mut Framebuffer, row: i32, wf: Waveform) -> std::io::Resul
     Ok(total / 10)
 }
 
-fn wait_for_home_hold(timeout: Duration) -> &'static str {
+/// Wait for Left and Right held together for 2 seconds, or the timeout.
+///
+/// Home is deliberately not part of the exit gesture: Home held while the
+/// tablet powers on selects the SoC's USB recovery mode, so nobody should be
+/// holding it if anything goes wrong and the device restarts.
+fn wait_for_exit_chord(timeout: Duration) -> &'static str {
+    const KEY_LEFT: u16 = 105;
+    const KEY_RIGHT: u16 = 106;
     let Ok(mut keys) = File::open(KEYS_PATH) else { return "no key device" };
     let deadline = Instant::now() + timeout;
-    let mut home_down: Option<Instant> = None;
+    let (mut left, mut right) = (false, false);
+    let mut both_since: Option<Instant> = None;
     let mut buf = [0u8; 16 * 16];
     loop {
-        if let Some(t) = home_down {
+        if let Some(t) = both_since {
             if t.elapsed() >= Duration::from_secs(2) {
-                return "home held";
+                return "left+right held";
             }
         }
         if Instant::now() >= deadline {
@@ -134,9 +142,15 @@ fn wait_for_home_hold(timeout: Duration) -> &'static str {
             let kind = u16::from_le_bytes([ev[8], ev[9]]);
             let code = u16::from_le_bytes([ev[10], ev[11]]);
             let value = i32::from_le_bytes([ev[12], ev[13], ev[14], ev[15]]);
-            if kind == 1 && code == 102 {
-                home_down = if value == 0 { None } else { home_down.or(Some(Instant::now())) };
+            if kind != 1 {
+                continue;
             }
+            match code {
+                KEY_LEFT => left = value != 0,
+                KEY_RIGHT => right = value != 0,
+                _ => {}
+            }
+            both_since = if left && right { both_since.or(Some(Instant::now())) } else { None };
         }
     }
 }
@@ -152,7 +166,7 @@ fn run(timeout: u64) -> std::io::Result<()> {
     let rows: [(&str, Waveform, bool); 5] = [
         ("DU bars", Waveform::Du, false),
         ("A2 bars", Waveform::A2, false),
-        ("GL16 ramp", Waveform::Gl16, true),
+        ("mode 5 ramp", Waveform::Gl16, true),
         ("GC16 ramp", Waveform::Gc16, true),
         ("GC16_FAST ramp", Waveform::Gc16Fast, true),
     ];
@@ -177,8 +191,8 @@ fn run(timeout: u64) -> std::io::Result<()> {
         }
     }
 
-    println!("card drawn. Hold Home for 2 s to return to xochitl (auto-exit after {timeout} s).");
-    let why = wait_for_home_hold(Duration::from_secs(timeout));
+    println!("card drawn. Hold Left+Right together for 2 s to return to xochitl (auto-exit after {timeout} s).");
+    let why = wait_for_exit_chord(Duration::from_secs(timeout));
     println!("exiting: {why}");
     Ok(())
 }

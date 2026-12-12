@@ -47,6 +47,8 @@ pub enum Waveform {
     Gc16 = 2,
     Gc16Fast = 3,
     A2 = 4,
+    /// Called GL16 elsewhere, but on this panel it is a ~3.4 s multi-flash
+    /// waveform that leaves wrong greys. Kept for the test card only.
     Gl16 = 5,
 }
 
