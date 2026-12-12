@@ -3,10 +3,13 @@
 // permission prompts and questions can be answered here or by tapping the
 // tablet, whichever comes first.
 //
-//   node src/console.ts [--tablet] [working-directory]
+//   node src/console.ts [--tablet] [--continue] [working-directory]
+//
+// --continue picks up the most recent conversation in that directory.
 //
 // Type a prompt and press Enter. During a permission prompt, answer 1/2/3.
-// Commands: /mode <default|acceptEdits|plan>, /stop (interrupt), /quit or /exit.
+// Commands: /mode <default|acceptEdits|plan>, /stop (interrupt), /tablet
+// (connect or reconnect the tablet), /quit or /exit.
 // Ctrl+C interrupts a running turn; when idle, or pressed twice, it quits.
 // On the tablet: Left/Right turn pages, Left+Right held for 2 s closes the
 // tablet view. Soft keys: Esc (dismiss a prompt, else interrupt), Mode
@@ -185,9 +188,13 @@ function setMode(next: PermissionMode): void {
     (e) => say(`[mode change failed: ${e}]`),
   );
 }
-if (useTablet) {
+/** OS releases the renderer has been run on. The display driver's interface is not stable across releases. */
+const TESTED_OS = ["3.29.1.0"];
+let battery = "";
+function startTablet(): void {
+  if (tablet) return tablet.connect();
   tablet = new Tablet();
-  view = new View(tablet, () => ({ status: tabletStatus, rows: transcript.rows() }), "a2", SOFT_ROWS);
+  view = new View(tablet, () => ({ status: tabletStatus, rows: transcript.rows(), right: battery }), "a2", SOFT_ROWS);
   panel = new Panel(tablet, {
     onSoftKey: (key) => {
       if (key === "refresh") view?.redraw();
@@ -209,17 +216,24 @@ if (useTablet) {
   panel.setModeLabel(`Mode: ${mode}`);
   tablet.on("message", (m) => {
     if (m.t === "hello") {
-      say(`[tablet] cell ${m.cell_w}x${m.cell_h} px, grid ${m.cols}x${m.rows}`);
+      say(`[tablet] connected: cell ${m.cell_w}x${m.cell_h} px, grid ${m.cols}x${m.rows}`);
+      if (m.os && !TESTED_OS.includes(m.os)) {
+        say(`[tablet] WARNING: the tablet runs OS ${m.os}; this has only been tested on ${TESTED_OS.join(", ")}. If the screen misbehaves, hold Left+Right for 2 s to leave.`);
+      }
       transcript.setWidth(m.cols);
+    } else if (m.t === "status") {
+      // Shown only when it matters: the bar is short.
+      const next = m.battery <= 20 && !m.charging ? `batt ${m.battery}%` : "";
+      if (next !== battery) {
+        battery = next;
+        view?.invalidate();
+      }
     } else if (m.t === "log") say(`[tablet log] ${m.msg}`);
   });
-  tablet.on("close", (why) => {
-    say(`[tablet closed] ${why}`);
-    view = null;
-    tablet = null;
-    panel = null;
-  });
+  tablet.on("down", (why) => say(`[tablet] link lost (${why}); retrying. The conversation carries on here.`));
+  tablet.on("close", (why) => say(`[tablet closed] ${why}. Type /tablet to connect again.`));
 }
+if (useTablet) startTablet();
 const setStatus = (text: string) => {
   tabletStatus = text;
   view?.invalidate();
@@ -228,6 +242,7 @@ const setStatus = (text: string) => {
 let busy = false;
 const session = new Session({
   cwd,
+  continueLast: argv.includes("--continue"),
   events: {
     onReady: (i) => {
       mode = i.permissionMode as PermissionMode;
@@ -286,10 +301,11 @@ function handleLine(text: string, images: Buffer[] = []): void {
   if (text === "" && images.length === 0) return;
   if (text === "/quit" || text === "/exit") return void session.close();
   if (text === "/stop") return void session.interrupt();
+  if (text === "/tablet") return startTablet();
   if (text.startsWith("/mode ")) {
     return setMode(text.slice(6).trim() as PermissionMode);
   }
-  if (text.startsWith("/")) return say(`[unknown command ${text.split(" ")[0]}; commands: /mode /stop /quit]`);
+  if (text.startsWith("/")) return say(`[unknown command ${text.split(" ")[0]}; commands: /mode /stop /tablet /quit]`);
   busy = true;
   transcript.addUser(images.length > 0 ? `${text}${text ? " " : ""}[drawing]` : text);
   tabletStatus = "working…";
@@ -319,5 +335,5 @@ try {
   }
 } finally {
   rl.close();
-  tablet?.close();
+  (tablet as Tablet | null)?.close();
 }

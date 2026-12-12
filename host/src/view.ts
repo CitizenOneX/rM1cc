@@ -13,7 +13,8 @@ import type { Tablet } from "./tablet.ts";
 /** Flash the whole screen every this many page turns to clear ghosting. */
 const FULL_EVERY = 6;
 
-export type ViewState = { status: string; rows: Row[] };
+/** `right` is shown before the page count in the status bar (the battery level, say). */
+export type ViewState = { status: string; rows: Row[]; right?: string };
 
 /** Stands for a row whose on-screen contents are not known (a prompt was drawn over it). */
 const UNKNOWN: Row = { line: [{ s: "\u0000" }] };
@@ -60,6 +61,7 @@ export class View {
         // Sent at start-up and after a size change: everything is redrawn.
         this.#gridRows = m.rows - this.#reserved;
         this.#covered = 0;
+        this.#inFlight = false; // an ack lost with a dropped link will never come
         this.#shown = null;
         this.invalidate();
       } else if (m.t === "key") {
@@ -115,13 +117,13 @@ export class View {
   #flush(): void {
     if (this.#gridRows === 0) return; // no hello yet
     this.#dirty = false;
-    const { status, rows } = this.#source();
+    const { status, rows, right: extra } = this.#source();
     const pages = paginate(rows, this.#gridRows);
     const page = Math.min(this.#page, pages.length - 1);
     this.#page = page;
     const want = pages[page]!;
     // The arrow says there is more to read after this page.
-    const right = `${page + 1}/${pages.length}${page < pages.length - 1 ? " ▶" : ""}`;
+    const right = `${extra ? `${extra}  ` : ""}${page + 1}/${pages.length}${page < pages.length - 1 ? " ▶" : ""}`;
     const statusKey = `${status}\n${right}`;
 
     if (!this.#shown || this.#shown.page !== page) {

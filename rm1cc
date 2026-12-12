@@ -1,0 +1,9 @@
+#!/bin/sh
+# Start Claude Code with the reMarkable as its screen.
+#
+#   ./rm1cc [--continue] [folder]     folder: where Claude works (default: here)
+#
+# Prompts can be typed in this terminal or written on the tablet.
+# To leave: /quit here, or hold Left+Right on the tablet for 2 seconds.
+HERE="$(cd "$(dirname "$0")" && pwd)"
+exec node "$HERE/host/src/console.ts" --tablet "$@"
