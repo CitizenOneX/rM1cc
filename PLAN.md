@@ -1,6 +1,10 @@
 # rM1cc — an e-ink client for Claude Code on the reMarkable 1
 
-Status: **plan approved 2026-12-12; decisions recorded in §1.** Surveyed 2026-12-12.
+Status: **M0–M8 built and running on the device (2026-12-13).** Plan approved
+2026-12-12; decisions in §1. Sections 4–7 describe what was built, which
+differs in places from the original plan; where it does, the reason is given.
+How to use it is in `README.md`. What has only been tested with simulated
+input, and what is still open, is in §11.
 
 Claims below are marked **[measured]** (read off this device or this Mac today),
 **[docs]** (checked against the current Agent SDK docs), or **[expected]**
@@ -231,17 +235,21 @@ In order of effort:
   list of items (user prompt, assistant text, code, tool call summary, tool
   result summary, image). Layout turns that into fixed-size pages of
   positioned blocks. The tablet never reflows anything.
-- **No scrolling.** The transcript is paginated. Streaming output fills the
-  last page; when full, a new page starts. The hardware Left/Right buttons
-  page back and forward; a "follow" flag keeps you on the newest page.
+- **No scrolling.** The transcript is paginated. Sending a prompt jumps to
+  the page that holds it; the reply streams in below until that page is
+  full, and then nothing moves until you press Right. (The first version
+  followed the newest page, but text arrives far faster than it can be
+  read.) The status bar shows `2/5 ▶` while there is more to read.
 
 ### Tablet renderer
 
-- Single process, single thread plus an input reader. Owns `/dev/fb0` and the
-  three input devices while xochitl is stopped.
-- Draws blocks into the mmap'd framebuffer and schedules EPDC updates.
-- Runs the latency-sensitive input locally: pen ink, soft-key press feedback,
-  Graffiti recognition and input-line echo. Everything else is host-driven.
+- One process. The main thread owns `/dev/fb0` and does all drawing; reader
+  threads feed it host messages, button presses, and pen and touch events.
+  Another thread waits for panel refreshes to finish and sends the `ack`, so
+  drawing never blocks and the pen and keys stay live during a refresh.
+- Runs the latency-sensitive input locally: pen ink, soft-key press
+  feedback, handwriting recognition. Everything else is host-driven: the
+  host owns the text being written and all layout.
 
 ### Text and fonts
 
@@ -279,15 +287,22 @@ While a reply is still streaming, an unclosed marker (a lone `**` or an open
 fence) is rendered as if it were closed at the end of the text so far, so
 markers never flash on screen and get erased.
 
-### Screen regions (portrait, 1404 × 1872)
+### Screen regions (portrait, 1404 × 1872, 48 × 29 cells at the default size)
 
-| Region | Height | Content |
+| Region | Rows | Content |
 |---|---|---|
-| Status bar | ~56 px | Session state, permission mode, page n/m, battery, link state |
-| Content | ~1180 px (expands to ~1650 when the panel is collapsed) | Page of blocks |
-| Input line | ~76 px | Tablet-local editable line with cursor |
-| Soft-key row | ~120 px | Enter, Esc, 1, 2, 3, Shift+Tab, Ctrl+C, ← ↑ ↓ → |
-| Writing area | ~440 px | Graffiti zone, or the free-writing box (toggle) |
+| Status bar | (90 px) | Session state on the left; low battery and page `n/m ▶` on the right |
+| Transcript | 27 | One page of the conversation |
+| Key row | 2 | Esc, Mode, Refresh, Write |
+
+Two things can cover the lower part of the transcript; the page above is
+left as it is, and the hidden rows are redrawn when they go away:
+
+- **A prompt** (permission or question): rule, title, a few lines, answer
+  keys. Up to two thirds of the screen.
+- **The writing panel**: rule, header, two lines of the text being written,
+  a 7-row box (handwriting, or symbol keys) or a 14-row box (drawing), and
+  its own key row in place of the usual one.
 
 ### Waveform policy
 
@@ -324,8 +339,8 @@ that channel's stdin/stdout.
   the tablet.
 - Identical over USB now and Wi-Fi later; only the `Host` entry changes.
 - Lifetime is tied to the connection: if the host or cable goes away the
-  renderer sees EOF, shows a "disconnected" card with a **Return to
-  reMarkable** target, and exits after a timeout.
+  renderer sees EOF, says so in the status bar, and exits, which brings
+  xochitl back. The host then retries (§9).
 - Cost: dropbear encryption on a 1 GHz core. Traffic is a few kB/s of text and
   occasional ~100 kB images, so I expect this to be negligible. M3 measures
   it; the fallback is a TCP socket bound to `10.11.99.1` only.
@@ -334,123 +349,120 @@ that channel's stdin/stdout.
 
 ```
 u32 LE  length of payload
-u8      kind      'J' = UTF-8 JSON message, 'B' = binary blob
-u8      flags     bit0 = zstd-compressed payload
+u8      kind      'J' = UTF-8 JSON message ('B', binary blob, is reserved for images)
+u8      flags     reserved
 u16 LE  reserved
 payload
 ```
 
-Blobs carry a 4-byte id at the start of the payload; a JSON message refers to
-a blob by that id and always follows it. JSON keeps the control plane easy to
-log and replay; the protocol version is negotiated in `hello`.
+Everything so far is JSON, which keeps the link easy to log:
+`RM1CC_TRACE=1` prints every message in both directions.
 
 ### Host → tablet
 
 | `t` | Purpose | Key fields |
 |---|---|---|
-| `hello` | Version, config | `proto`, cell size, refresh tuning |
-| `page` | Replace the whole content page | `page_id`, `n`, `of`, `blocks[]`, `refresh` hint |
-| `patch` | Change part of the current page (streaming) | `page_id`, `rev`, ops: `append_text`, `replace_block`, `add_block` |
-| `status` | Status-bar fields | `state`, `mode`, `battery?`, `note` |
-| `panel` | Set panel mode | `collapsed` / `graffiti` / `freewrite`, soft-key enable mask |
-| `prompt` | Modal with tap targets (permissions, questions) | `prompt_id`, `title`, `body blocks[]`, `targets[]` |
-| `prompt_close` | Dismiss a modal (answered elsewhere or aborted) | `prompt_id` |
-| `input_set` | Set the input line (history recall) | `text`, `cursor` |
-| `attach` | Show or remove a drawing chip beside the input line | `attach_id`, thumbnail blob, `remove?` |
-| `refresh` | Force a cleanup | `mode`, `rect?` |
+| `hello` | Protocol version | `proto` |
+| `config` | Change the text size; answered with a new `hello` | `cell_w` |
+| `page` | Replace the whole page | `id`, `status_left`, `status_right`, `blocks[]`, `wf`, `full` (cleanup flash) |
+| `patch` | Redraw some rows of the page, and optionally the status bar | `id`, `rows[]`, `status?`, `wf` |
+| `panel` | The bottom panel: text, soft keys, optional writing box, optional reference card. Stays until replaced | `top_row`, `blocks[]`, `keys[]`, `ink?`, `card?` |
+| `panel_rows` | Redraw text rows of the panel only (the line being written) | `rows[]` |
+| `ink` | Act on the drawing the tablet holds | `op`: `undo`, `clear`, `fetch` |
 | `bye` | Clean shutdown | `reason` |
 
-Block types: `text` (rows of styled runs, already wrapped), `code` (same, with
-a rule and optional language tag), `rule`, `image` (blob id, rect, 4 bpp),
-`target` (rect, id, label, style). Every block has an absolute rect in pixels
-and a waveform hint.
+Blocks are `text` (`col`, `row`, lines of styled runs, already wrapped) and
+`rule`. A run is `{s, b?, inv?, u?}`. One character is one cell, except a
+combining mark, which is drawn over the cell before it. Keys are
+`{id, label, col, row, w, h}` on the same grid.
 
 ### Tablet → host
 
 | `t` | Purpose | Key fields |
 |---|---|---|
-| `hello` | Capabilities | `proto`, screen size, OS version, binary version, battery |
-| `key` | Soft key or hardware button | `key`, `mods` |
-| `input` | Input line changed or submitted | `text`, `submit` |
-| `tap` | Tap target hit | `target_id`, `prompt_id?` |
-| `nav` | Page request | `prev` / `next` / `first` / `last` |
-| `ink` | Free-writing box contents, on Send | `attach_id`, box size, strokes as delta-encoded points (blob) |
-| `ack` | Refresh timing for a `page`/`patch` | `rev`, `queued_ms`, `done_ms`, `waveform` |
-| `power` | Suspend/resume, battery | `event`, `battery` |
-| `log` | Diagnostics | `level`, `msg` |
+| `hello` | Capabilities | `proto`, binary version, screen and cell size, `cols`, `rows`, `os`, `glyphs` (which characters the font has) |
+| `ack` | A `page` or `patch` has finished refreshing | `id`, `draw_ms`, `refresh_ms` |
+| `key` | Hardware button released | `left`, `right`, `home` |
+| `tap` | Soft key tapped (finger or pen) | `key` |
+| `glyph` | A handwritten stroke was read | a character, or `space`, `back`, `enter`, `shift`, `tap`, `?` |
+| `ink` | The drawing changed | `strokes` (count) |
+| `strokes` | The drawing, in answer to `fetch` | `w`, `h`, strokes as `x,y,…` |
+| `status` | Battery, at start and every minute | `battery`, `charging` |
+| `log` | Diagnostics | `msg` |
+| `bye` | Leaving | `reason` (`exit chord`, …) |
 
-`ack` is what lets the host adapt its batching to real panel latency and gives
-us the numbers for the risk section.
+The host sends one `page` or `patch` at a time and waits for its `ack`;
+changes in the meantime are merged into the next one. That paces the stream
+to what the panel can show (about 150–350 ms per update) however fast text
+arrives.
 
 ---
 
 ## 6. Input panel
 
-This is not a terminal emulator, so the soft keys map to SDK actions rather
-than escape sequences.
+This is not a terminal emulator, so keys map to SDK actions rather than
+escape sequences.
 
-### 6.1 Soft-key row
+### 6.1 Keys
 
-| Key | Idle / composing | While Claude is working | In a prompt |
-|---|---|---|---|
-| Enter | Submit the input line | Queue the line as a follow-up | Choose the highlighted target |
-| Esc | Clear the input line | `interrupt()` the turn | Deny / dismiss |
-| 1 / 2 / 3 | Insert the digit | Insert the digit | Choose option 1 / 2 / 3 |
-| Shift+Tab | Cycle permission mode: default → acceptEdits → plan (`setPermissionMode`) | Same | — |
-| Ctrl+C | Clear line; twice within 2 s ends the session | `interrupt()`; twice ends the session | Deny and interrupt |
-| ↑ ↓ | Prompt history | — | Move highlight |
-| ← → | Cursor in the input line | — | Move highlight |
+The key row, always present unless the writing panel is open:
 
-Hardware buttons: Left/Right page the transcript, Home toggles the panel,
-Left+Right held together for 2 s exits to xochitl, Power suspends. Home is
-never part of a hold gesture: Home held while the tablet powers on puts the
-SoC into USB recovery mode.
+| Key | Does |
+|---|---|
+| Esc | Dismisses an open prompt (a permission request is denied); otherwise interrupts the running turn |
+| Mode: … | Cycles the permission mode: default → acceptEdits → plan |
+| Refresh | Redraws the screen with a cleanup flash |
+| Write | Opens the writing panel (so does the Home button) |
 
-Key presses invert the key locally with DU before the host hears about them.
+Hardware buttons: Left/Right turn pages, Home toggles the writing panel,
+Left+Right held together for 2 s exits to xochitl. Home is never part of a
+hold gesture: Home held while the tablet powers on puts the SoC into USB
+recovery mode. Power does nothing while the renderer runs (§9).
 
-### 6.2 Graffiti zone (on device)
+A key inverts as soon as it is touched and acts on release. Holding it for
+more than 1.5 s cancels: the way out of a key touched by mistake.
 
-- Unistroke alphabet recognised with **$1 in its Protractor form, with
-  rotation invariance bounded to about ±20°**. Stock $1 is fully rotation
-  invariant, which would merge Graffiti shapes that differ only by
-  orientation. **$N** handles the few glyphs that are more natural as two
-  strokes.
-- Classic split: letters on the left two-thirds, digits on the right third.
-  Shift is an upstroke, punctuation is a tap then a stroke, and space,
-  backspace and return are horizontal and diagonal strokes.
-- Pipeline: pen-down to pen-up → resample to 64 points → normalise → score
-  against templates → emit the character if the score clears a threshold,
-  otherwise flash the zone border. A few milliseconds on this CPU.
-- Ink is drawn with DU as you write and erased on recognition. The character
-  is echoed into the tablet-local input line immediately; the host is told
-  through `input`.
-- Templates live in a data file so you can re-train a glyph from the tablet
-  later without rebuilding.
+Not built: the original row of terminal-style keys (Enter, digits, arrows,
+Ctrl+C) and prompt history. The prompts have their own answer keys, and the
+writing panel has Send, so nothing needed them.
 
-### 6.3 Free-writing box (ink goes to Claude as an image)
+### 6.2 Handwriting (recognised on the tablet)
 
-The Graffiti zone and the box are deliberately different channels. Graffiti
-is recognised on the device and produces characters. The box is a small
-canvas: a sentence, a sketch, a snippet of code with an arrow pointing at
-it. Nothing tries to turn it into text; the model on the other side can see.
+- A Graffiti-style single-stroke alphabet, recognised with **Protractor**
+  (the closed-form $1 variant) with rotation limited to about ±23°. Full
+  rotation invariance would merge strokes that differ only in direction:
+  space, backspace and "i" are the same line.
+- Letters go in the left two thirds of the box, digits in the right third.
+  Strokes for space (→), backspace (←), return (↙, sends) and shift (↑: once
+  for one capital, twice for caps lock). A tap is a full stop.
+- **Help** shows every stroke in place of the transcript, drawn from the
+  recogniser's own templates, with a square where each stroke starts.
+- **Sym** swaps the box for a page of 32 symbol keys. This replaces the
+  planned punctuation strokes: simpler, and reliable for code symbols.
+- The templates are in `tablet/assets/graffiti.txt`, one line per stroke, a
+  few points each, joined by a smooth curve. Changing a shape means editing
+  a line and rebuilding. Training from the tablet is not built.
+- The stroke is inked as you write and rubbed out when it is read. The
+  character goes to the host, which owns the text and redraws the input
+  rows (a few milliseconds over USB, then one ~150 ms refresh).
+- Only the pen writes in the box. A finger or palm there is ignored.
 
-1. The panel switches to a full-width box. Ink is drawn locally with DU. The
-   pen's eraser end erases. There is **no timer**: you can stop and think.
-2. Buttons: **Send**, **Undo** (last stroke), **Clear**.
-3. **Send** transmits the strokes as vectors. The host rasterises them to a
-   PNG (black on white, cropped to the ink with a margin) and shows the
-   result on the tablet as a thumbnail chip beside the input line: this is
-   the preview. Tapping the chip removes it.
-4. **Enter** is the confirm step: it submits the input line plus any attached
-   drawings as one user message (text block + image blocks) to the same
-   Claude session. A drawing on its own is a valid message.
+### 6.3 Drawing (goes to Claude as an image)
 
-Not built until there is a reason:
+**Draw** turns the box into a larger canvas. Nothing tries to read it: the
+model on the other side can see.
 
-- Transcribing the box into the input line (Apple Vision on the Mac would be
-  the first choice: offline and fast).
-- Dedicated soft keys for symbols that Graffiti handles badly (`{ } | \ ~ `
-  and friends). Likely the first addition once M6 is in use.
+- Keys: **Undo** (last stroke), **Clear**, **Send**. No timer.
+- The strokes stay on the tablet, even while the panel shows something
+  else, until sent or cleared. Any text written in the other modes goes
+  with them.
+- **Send** fetches the strokes; the host renders a PNG (black on white,
+  cropped to the ink) and sends text and image to Claude as one message.
+  `RM1CC_KEEP_DRAWINGS=<folder>` keeps a copy of each.
+
+Changed from the plan: there is no thumbnail chip and no separate confirm
+step. The drawing is already in front of you when you press Send, so a
+preview of it added nothing. The eraser end of the pen is not handled.
 
 ---
 
@@ -458,29 +470,22 @@ Not built until there is a reason:
 
 The SDK's `canUseTool(toolName, input, { signal, suggestions })` callback
 fires when a tool call falls through to a prompt, and for `AskUserQuestion`.
-It may stay pending indefinitely [docs].
 
-- The host turns each call into a `prompt` modal and awaits a `tap`:
-  - Title: the tool name. Body: a readable summary (Bash command and
-    description, the file path and a trimmed diff for Edit/Write, the URL for
-    WebFetch), paginated if long.
-  - Targets, full width and about 150 px tall:
-    **1 Allow once** → `{ behavior: "allow", updatedInput: input }`;
-    **2 Always allow** (only when `suggestions` is non-empty) → allow plus
-    `updatedPermissions` from the suggestions;
-    **3 Deny** → `{ behavior: "deny", message }`.
-    The 1/2/3 soft keys do the same.
-  - **Deny with a note** opens the writing panel; the note becomes the deny
-    message so Claude can adjust.
-- `AskUserQuestion` uses the same modal: each option is a target (multi-select
-  toggles, then Enter), plus **Other** which takes handwriting. The answer
-  goes back as `updatedInput: { questions, answers }` [docs].
-- If `signal` aborts, the host sends `prompt_close`.
-- The modal is black on white and drawn with DU, so it appears quickly. A tap
-  inverts the target at once; the host confirms by closing the modal.
-- Prompts queue; the status bar shows how many are waiting.
+- Each call opens a prompt on the tablet and, at the same time, asks in the
+  Mac terminal. Whichever answers first wins.
+  - Title: `Allow <tool>?`. Body: the Bash command and its description; for
+    Edit and Write the file (relative to the working folder) and the first
+    lines removed and added; the URL for WebFetch. Long bodies are cut.
+  - Keys: **1 Allow once**; **2 Always allow** (only when the SDK offers
+    rules for it), which allows and applies those rules; **3 Deny**.
+  - Denying with a note is typed on the Mac (`3 not that file`). On the
+    tablet, deny and then write the follow-up.
+- `AskUserQuestion`: each option is a full-width key; multi-select options
+  toggle, with a **Done** key. "Other" is typed on the Mac for now.
+- If `signal` aborts, the prompt closes. Key ids carry the prompt's sequence
+  number, so a late tap on an old prompt cannot answer a newer one.
 - Calls already allowed by rules or the permission mode never reach the
-  callback [docs], so the status bar always shows the current mode.
+  callback, so the Mode key always shows the current mode.
 
 ---
 
@@ -546,8 +551,8 @@ No Toltec, no launcher install, nothing written to the root filesystem.
   `ExecStopPost` runs however the renderer ends (clean exit, crash, kill), so
   xochitl always comes back. A clean stop also avoids xochitl's 60 s watchdog,
   which rules out simply pausing it.
-- **Return**: hold Left+Right for 2 s, tap **Return to reMarkable** on the
-  disconnected card, end the session with Ctrl+C twice, or stop the host.
+- **Return**: hold Left+Right for 2 s, type `/quit` on the Mac, end the
+  session with Ctrl+C twice, or stop the host.
 - **Start-rate limit.** `xochitl.service` allows 4 starts per 10 minutes.
   One more and the start fails, which runs `remarkable-fail.sh`: normally a
   reboot, but right after an OS update that script can switch to the fallback
@@ -556,10 +561,17 @@ No Toltec, no launcher install, nothing written to the root filesystem.
   runs tripped the limit and the tablet rebooted.)
 - **If everything hangs**: hold Power to reboot. Nothing of ours starts at
   boot, so the tablet comes up stock.
-- **While xochitl is stopped** we take over what it normally does: Power
-  button → `systemctl suspend`, an idle-sleep timer, and a battery reading in
-  the status bar. USB networking and Wi-Fi are run by other services and
-  should be unaffected [expected]; M1 confirms.
+- **While xochitl is stopped**, the Power button does nothing: the system
+  is configured to leave it to xochitl (`HandlePowerKey=ignore`) [measured],
+  and the renderer does not handle it. So the tablet does not sleep while
+  the renderer runs; to sleep, leave first. Suspend and an idle timer are
+  not built: they need someone at the tablet to wake it, so they could not
+  be tested unattended. The battery level is reported every minute and
+  shown in the status bar at 20% or below. USB networking is unaffected.
+- **If the link drops** (cable pulled, tablet rebooted), the renderer exits
+  and xochitl returns; the host keeps the conversation and retries every
+  3–15 s, and the tablet comes back showing it. A renderer that dies within
+  10 s three times running is given up on rather than restarted in a loop.
 - **Launching from the tablet itself**, with the Mac only as a server, needs
   something persistent on the device. Out of scope for the MVP and I'd ask
   before doing it.
@@ -598,12 +610,34 @@ Each ends with something you can see on the device.
 | M3 | Protocol and static pages: host lays out a canned transcript, tablet renders it, hardware buttons page | Flip through a multi-page transcript | — |
 | M4 | Live streaming: Claude's reply appears on the tablet as it is generated (`console.ts --tablet`); one update in flight at a time, changes coalesced until its `ack` | Type a prompt on the Mac, read the answer on e-ink | — |
 | M5 | Soft keys and permission prompts on the tablet | Approve, always-allow and deny tool calls by tap; Esc interrupts | — |
-| M6 | Graffiti zone and input line | Write and send a prompt with no keyboard | — |
-| M7 | Free-writing box: Send, thumbnail preview, submitted to Claude as an image | Sketch something with a note, send it, Claude answers about it | — |
-| M8 | Robustness: reconnect and session resume, sleep/wake, battery, OS-version guard, dropbear-revert check | Unplug mid-answer, replug, carry on | — |
+| M6 | Handwriting and the input line | Write and send a prompt with no keyboard | — |
+| M7 | Drawing, sent to Claude as an image | Sketch something with a note, send it, Claude answers about it | — |
+| M8 | Robustness: reconnect, resume (`--continue`), battery, OS-version check, `tools/doctor.sh` | Pull the cable mid-session, replug, carry on | — |
 
-The MVP is M0–M6. M7 and M8 finish the brief. Then phase 2: images, Wi-Fi
-transport, proportional and anti-aliased text, on-device launch.
+**All of M0–M8 are built.** M5–M8 were built and tested with nobody at the
+tablet, using `inject`, a tool that writes finger, pen and button events to
+the tablet's input devices. That exercises everything from the kernel's
+input layer up, and each of these was seen working on the device that way:
+answering permission prompts and questions by tap, writing a prompt by hand,
+sending a drawing that Claude then described, page turning, Esc, the exit
+chord, and reconnecting after the link was killed.
+
+What that cannot show, and needs a person:
+
+- **Recognition of real handwriting.** The simulated pen draws the
+  templates themselves. Shaky versions of them pass in unit tests, but
+  whether your strokes match my shapes is untested. Expect to adjust
+  templates.
+- **How ink feels**: latency and whether fast strokes keep up.
+- **Palm and finger behaviour** around the keys and the writing box.
+- **Ghosting** after long use with the panels opening and closing.
+
+Not built: sleep while the renderer runs (§9), images in the transcript,
+handwritten "Other" answers and deny notes, template training on the
+tablet, prompt history.
+
+Phase 2 ideas: images in the transcript, Wi-Fi (already works by pointing
+`RM1CC_HOST` at another ssh alias, untested), on-device launch.
 
 ---
 
@@ -621,7 +655,9 @@ transport, proportional and anti-aliased text, on-device launch.
 | Root filesystem | 12 MB free | Nothing of ours goes on `/` |
 | Subscription auth through the SDK | Works through Claude Code's own login but the docs don't describe this case | M2 settles it early; daemon fails closed rather than falling back to an API key |
 | Plan usage limits | A long agentic session draws on the same Ultra limits as your other Claude Code use | Show usage/limit errors on the status bar |
-| Handwriting accuracy | Graffiti has a learning curve and is weak on code symbols | Per-user template training; symbol soft keys when needed; the free-writing box sidesteps recognition by sending an image |
+| Handwriting accuracy | Graffiti has a learning curve, and the shapes here are mine, untested against a real hand | The Help card; templates are one editable line each; the symbol page covers code symbols; drawing sidesteps recognition by sending an image |
+| First touch after start misplaced | The kernel reports a touch axis only when it changes, so a touch repeating an old coordinate arrived without it. Found in testing | The renderer reads the current pen and touch positions when it starts |
+| Characters the font lacks | Claude writes maths with characters JetBrains Mono does not have (ẋ, subscript letters) | The tablet reports its font's coverage; the host rewrites what is missing (letter + combining mark, `_i`, `^n`) |
 | USB link on the Mac | Today the USB network interface did not appear because the Mac was locked when the tablet was plugged in; macOS ignored the new interface | A small helper re-enumerates the USB device (no sudo); the daemon detects the missing interface and says what to do |
 | USB recovery mode by accident | Home held during power-on puts the SoC in serial-download mode: blank to the user, stale image on screen, no network. Happened once in M1 | No hold gestures on Home; recover by holding Power ~10 s, then pressing Power once |
 | Being stranded outside xochitl | Renderer hang with no host | `ExecStopPost` restart, disconnected-card timeout, Left+Right exit, reboot always returns to stock |
@@ -647,4 +683,15 @@ On the tablet:
   xochitl was restarted once for this and then disabled
   `update-engine.service` on its own.
 
-Nothing is installed on the tablet and nothing of ours starts at boot.
+- `/home/root/rm1cc/` holds our files and nothing else: `rm1cc` (the
+  renderer), `launch`, the test tools `probe`, `testcard` and `inject`, and
+  `dropbear.orig`.
+
+Nothing is installed on the tablet's system and nothing of ours starts at
+boot. Testing with `inject` wrote simulated events to the input devices
+while the renderer was running; it leaves nothing behind.
+
+Also on the Mac: `~/.bashrc` line 48 was given a guard so `cd ~/Projects`
+only runs in interactive shells started in the home folder (backup at
+`~/.bashrc.bak-2026-12-13`); the npm cache for this project is at
+`/Volumes/Projects/Tools/npm-cache`.
