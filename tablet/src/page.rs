@@ -3,58 +3,95 @@
 use crate::device::{SCREEN_H, SCREEN_W};
 use crate::fb::{Rect, Surface, BLACK, WHITE};
 use crate::proto::Block;
-use crate::text::{Style, TextRenderer, CELL_H, CELL_W};
+use crate::text::{Style, TextRenderer};
 
-pub const STATUS_H: i32 = 50;
-pub const CONTENT_TOP: i32 = STATUS_H + 12;
-pub const COLS: i32 = 96;
-pub const MARGIN_X: i32 = (SCREEN_W - COLS * CELL_W) / 2;
-pub const ROWS: i32 = (SCREEN_H - CONTENT_TOP - 10) / CELL_H;
+/// Where things go on the screen for a given cell size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Grid {
+    pub cell_w: i32,
+    pub cell_h: i32,
+    pub cols: i32,
+    pub rows: i32,
+    pub margin_x: i32,
+    pub status_h: i32,
+    pub content_top: i32,
+}
 
-pub const STATUS_RECT: Rect = Rect::new(0, 0, SCREEN_W, STATUS_H);
-pub const CONTENT_RECT: Rect = Rect::new(0, STATUS_H, SCREEN_W, SCREEN_H - STATUS_H);
+const MIN_MARGIN_X: i32 = 24;
+
+impl Grid {
+    pub fn new(cell_w: i32, cell_h: i32) -> Self {
+        let cols = (SCREEN_W - 2 * MIN_MARGIN_X) / cell_w;
+        let status_h = cell_h + cell_h / 2;
+        let content_top = status_h + cell_h / 3;
+        Grid {
+            cell_w,
+            cell_h,
+            cols,
+            rows: (SCREEN_H - content_top - 10) / cell_h,
+            margin_x: (SCREEN_W - cols * cell_w) / 2,
+            status_h,
+            content_top,
+        }
+    }
+
+    pub fn for_renderer(t: &TextRenderer) -> Self {
+        Grid::new(t.cell_w(), t.cell_h())
+    }
+
+    pub fn status_rect(&self) -> Rect {
+        Rect::new(0, 0, SCREEN_W, self.status_h)
+    }
+
+    pub fn content_rect(&self) -> Rect {
+        Rect::new(0, self.status_h, SCREEN_W, SCREEN_H - self.status_h)
+    }
+}
 
 fn truncate(s: &str, cells: usize) -> String {
     s.chars().take(cells).collect()
 }
 
 pub fn draw_status<S: Surface>(s: &mut S, t: &mut TextRenderer, left: &str, right: &str, antialias: bool) {
-    s.fill(STATUS_RECT, BLACK);
+    let g = Grid::for_renderer(t);
+    s.fill(g.status_rect(), BLACK);
     let style = Style { bold: true, inverse: true, underline: false };
-    let y = (STATUS_H - CELL_H) / 2;
-    let right = truncate(right, COLS as usize / 2);
+    let y = (g.status_h - g.cell_h) / 2;
+    let right = truncate(right, g.cols as usize / 2);
     let right_cells = right.chars().count() as i32;
-    let left = truncate(left, (COLS - right_cells - 2).max(0) as usize);
-    t.draw(s, MARGIN_X, y, &left, style, antialias);
-    t.draw(s, MARGIN_X + (COLS - right_cells) * CELL_W, y, &right, style, antialias);
+    let left = truncate(left, (g.cols - right_cells - 2).max(0) as usize);
+    t.draw(s, g.margin_x, y, &left, style, antialias);
+    t.draw(s, g.margin_x + (g.cols - right_cells) * g.cell_w, y, &right, style, antialias);
 }
 
 pub fn draw_blocks<S: Surface>(s: &mut S, t: &mut TextRenderer, blocks: &[Block], antialias: bool) {
-    s.fill(CONTENT_RECT, WHITE);
+    let g = Grid::for_renderer(t);
+    s.fill(g.content_rect(), WHITE);
     for block in blocks {
         match block {
             Block::Text { col, row, lines } => {
                 for (i, line) in lines.iter().enumerate() {
                     let r = row + i as i32;
-                    if !(0..ROWS).contains(&r) {
+                    if !(0..g.rows).contains(&r) {
                         continue;
                     }
                     let mut c = *col;
                     for run in line {
-                        let room = (COLS - c).max(0) as usize;
+                        let room = (g.cols - c).max(0) as usize;
                         if room == 0 {
                             break;
                         }
                         let text = truncate(&run.s, room);
                         let style = Style { bold: run.b, inverse: run.inv, underline: run.u };
-                        c += t.draw(s, MARGIN_X + c * CELL_W, CONTENT_TOP + r * CELL_H, &text, style, antialias);
+                        c += t.draw(s, g.margin_x + c * g.cell_w, g.content_top + r * g.cell_h, &text, style, antialias);
                     }
                 }
             }
             Block::Rule { row } => {
-                if (0..ROWS).contains(row) {
-                    let y = CONTENT_TOP + row * CELL_H + CELL_H / 2 - 1;
-                    s.fill(Rect::new(MARGIN_X, y, COLS * CELL_W, 2), BLACK);
+                if (0..g.rows).contains(row) {
+                    let thick = (g.cell_w / 9).max(2);
+                    let y = g.content_top + row * g.cell_h + (g.cell_h - thick) / 2;
+                    s.fill(Rect::new(g.margin_x, y, g.cols * g.cell_w, thick), BLACK);
                 }
             }
         }
@@ -66,9 +103,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn grid_fits_the_screen() {
-        assert_eq!(MARGIN_X, 30);
-        assert!(CONTENT_TOP + ROWS * CELL_H <= SCREEN_H);
-        assert!(ROWS >= 59);
+    fn grids_fit_the_screen() {
+        for (cell_w, cell_h, cols, rows) in [(14, 30, 96, 60), (21, 45, 64, 39), (28, 60, 48, 29), (42, 90, 32, 18)] {
+            let g = Grid::new(cell_w, cell_h);
+            assert_eq!((g.cols, g.rows), (cols, rows), "cell {cell_w}");
+            assert!(g.margin_x >= MIN_MARGIN_X);
+            assert!(g.margin_x * 2 + g.cols * g.cell_w == SCREEN_W || g.margin_x * 2 + g.cols * g.cell_w == SCREEN_W - 1);
+            assert!(g.content_top + g.rows * g.cell_h <= SCREEN_H);
+        }
     }
 }

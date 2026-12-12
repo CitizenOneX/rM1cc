@@ -5,9 +5,9 @@
 
 use rm1cc::device::KEYS_PATH;
 use rm1cc::fb::{Framebuffer, Rect, Surface, UpdateMode, Waveform, WHITE};
-use rm1cc::page::{self, COLS, ROWS};
+use rm1cc::page::{self, Grid};
 use rm1cc::proto::{self, HostMsg, PageWaveform, TabletMsg};
-use rm1cc::text::{TextRenderer, CELL_H, CELL_W};
+use rm1cc::text::{TextRenderer, DEFAULT_CELL_W};
 use std::fs::File;
 use std::io::{self, Read};
 use std::os::fd::AsRawFd;
@@ -118,27 +118,32 @@ fn refresh(fb: &mut Framebuffer, rect: Rect, wf: Waveform, mode: UpdateMode) -> 
 
 fn notice(fb: &mut Framebuffer, text: &mut TextRenderer, left: &str) {
     page::draw_status(fb, text, left, "", false);
-    refresh(fb, page::STATUS_RECT, Waveform::Du, UpdateMode::Partial);
+    refresh(fb, Grid::for_renderer(text).status_rect(), Waveform::Du, UpdateMode::Partial);
 }
 
-fn run() -> io::Result<&'static str> {
-    let mut fb = Framebuffer::open()?;
-    let mut text = TextRenderer::new();
-
-    fb.fill(Rect::SCREEN, WHITE);
-    page::draw_status(&mut fb, &mut text, "rm1cc", "waiting for host", false);
-    refresh(&mut fb, Rect::SCREEN, Waveform::Gc16, UpdateMode::Full);
-
+fn send_hello(text: &TextRenderer) {
+    let g = Grid::for_renderer(text);
     send(&TabletMsg::Hello {
         proto: proto::PROTO_VERSION,
         version: env!("CARGO_PKG_VERSION"),
         screen_w: rm1cc::device::SCREEN_W,
         screen_h: rm1cc::device::SCREEN_H,
-        cell_w: CELL_W,
-        cell_h: CELL_H,
-        cols: COLS,
-        rows: ROWS,
+        cell_w: g.cell_w,
+        cell_h: g.cell_h,
+        cols: g.cols,
+        rows: g.rows,
     });
+}
+
+fn run(cell_w: i32) -> io::Result<&'static str> {
+    let mut fb = Framebuffer::open()?;
+    let mut text = TextRenderer::new(cell_w);
+
+    fb.fill(Rect::SCREEN, WHITE);
+    page::draw_status(&mut fb, &mut text, "rm1cc", "waiting for host", false);
+    refresh(&mut fb, Rect::SCREEN, Waveform::Gc16, UpdateMode::Full);
+
+    send_hello(&text);
 
     let (tx, rx) = mpsc::channel();
     let tx2 = tx.clone();
@@ -154,6 +159,10 @@ fn run() -> io::Result<&'static str> {
                     return Ok("protocol mismatch");
                 }
             }
+            Event::Host(HostMsg::Config { cell_w }) => {
+                text = TextRenderer::new(cell_w);
+                send_hello(&text);
+            }
             Event::Host(HostMsg::Page { id, status_left, status_right, blocks, wf, full }) => {
                 let antialias = full || wf == PageWaveform::Gc16;
                 let start = Instant::now();
@@ -163,12 +172,16 @@ fn run() -> io::Result<&'static str> {
                 let refresh_ms = if full {
                     refresh(&mut fb, Rect::SCREEN, Waveform::Gc16, UpdateMode::Full)
                 } else {
-                    let waveform = match wf {
-                        PageWaveform::Du => Waveform::Du,
-                        PageWaveform::A2 => Waveform::A2,
-                        PageWaveform::Gc16 => Waveform::Gc16,
+                    // A whole-page change with DU or A2 in partial mode only
+                    // drives the pixels whose value changed, and leaves the
+                    // old page showing through as grey ghosts. Full mode
+                    // drives every pixel. GC16 partial is clean as it is.
+                    let (waveform, mode) = match wf {
+                        PageWaveform::Du => (Waveform::Du, UpdateMode::Full),
+                        PageWaveform::A2 => (Waveform::A2, UpdateMode::Full),
+                        PageWaveform::Gc16 => (Waveform::Gc16, UpdateMode::Partial),
                     };
-                    refresh(&mut fb, Rect::SCREEN, waveform, UpdateMode::Partial)
+                    refresh(&mut fb, Rect::SCREEN, waveform, mode)
                 };
                 send(&TabletMsg::Ack { id, draw_ms, refresh_ms });
             }
@@ -191,7 +204,9 @@ fn run() -> io::Result<&'static str> {
 
 fn main() {
     unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
-    match run() {
+    // Usage: rm1cc [cell-width-in-pixels]
+    let cell_w = std::env::args().nth(1).and_then(|s| s.parse().ok()).unwrap_or(DEFAULT_CELL_W);
+    match run(cell_w) {
         Ok(why) => eprintln!("rm1cc: exiting: {why}"),
         Err(e) => {
             eprintln!("rm1cc: failed: {e}");

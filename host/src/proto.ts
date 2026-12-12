@@ -19,6 +19,8 @@ export type PageWaveform = "du" | "a2" | "gc16";
 
 export type HostMsg =
   | { t: "hello"; proto: number }
+  /** Change the text size; the tablet answers with a new hello carrying the new grid. */
+  | { t: "config"; cell_w: number }
   | {
       t: "page";
       id: number;

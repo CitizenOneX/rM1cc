@@ -53,6 +53,9 @@ pub enum PageWaveform {
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum HostMsg {
     Hello { proto: u32 },
+    /// Change the text size. The tablet answers with a fresh `hello`
+    /// carrying the new grid; pages sent before that are laid out wrong.
+    Config { cell_w: i32 },
     Page {
         id: u32,
         /// Left and right halves of the status bar.

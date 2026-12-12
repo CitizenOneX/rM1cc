@@ -6,8 +6,12 @@
 // --text prints the pages to the terminal instead of using the tablet.
 // On the tablet: Left/Right turn pages, Home cycles the waveform,
 // Left+Right held for 2 s exits.
+// In this terminal: type a size and Enter to change the text size
+// (1 = small, 2 = medium, 3 = large, 4 = extra large, or a cell width in
+// pixels from 10 to 60); q and Enter quits.
 
 import { readFileSync } from "node:fs";
+import * as readline from "node:readline";
 import { fileURLToPath } from "node:url";
 import { pageBlocks, paginate, transcriptRows } from "./layout.ts";
 import type { Item, Row } from "./layout.ts";
@@ -58,10 +62,7 @@ tablet.on("close", (why) => {
 });
 process.on("SIGINT", () => tablet.close());
 
-const hello = await tablet.hello();
-console.log(`[tablet] v${hello.version} ${hello.screen_w}x${hello.screen_h}, grid ${hello.cols}x${hello.rows}`);
-
-const pages = paginate(transcriptRows(items, hello.cols), hello.rows);
+let pages: Row[][] = [];
 const WAVEFORMS: PageWaveform[] = ["du", "a2", "gc16"];
 /** Flash the whole screen every this many page turns to clear ghosting. */
 const FULL_EVERY = 6;
@@ -86,6 +87,13 @@ function show(full = false): void {
 
 tablet.on("message", (m) => {
   switch (m.t) {
+    case "hello":
+      // Sent at start-up and again after every size change.
+      console.log(`[tablet] v${m.version}, cell ${m.cell_w}x${m.cell_h} px, grid ${m.cols}x${m.rows}`);
+      pages = paginate(transcriptRows(items, m.cols), m.rows);
+      current = Math.min(current, pages.length - 1);
+      show(true);
+      break;
     case "key":
       if (m.key === "home") {
         wf = WAVEFORMS[(WAVEFORMS.indexOf(wf) + 1) % WAVEFORMS.length]!;
@@ -118,5 +126,14 @@ tablet.on("message", (m) => {
   }
 });
 
-show(true);
-console.log("Left/Right: turn pages. Home: cycle waveform. Hold Left+Right 2 s (or Ctrl+C here): exit.");
+const SIZES: Record<string, number> = { "1": 14, "2": 21, "3": 28, "4": 42 };
+readline.createInterface({ input: process.stdin }).on("line", (line) => {
+  const word = line.trim();
+  if (word === "q") return tablet.close();
+  const cell = SIZES[word] ?? Number.parseInt(word, 10);
+  if (Number.isInteger(cell) && cell >= 10 && cell <= 60) tablet.send({ t: "config", cell_w: cell });
+  else console.log("sizes: 1 small, 2 medium, 3 large, 4 extra large, or a cell width 10-60; q quits");
+});
+
+console.log("Tablet: Left/Right turn pages, Home cycles waveform, hold Left+Right 2 s to exit.");
+console.log("Here: 1/2/3/4 + Enter changes text size (starts at 3), q + Enter quits.");
