@@ -30,7 +30,12 @@ export type HostMsg =
       wf?: PageWaveform;
       full?: boolean;
     }
+  /** Redraw some rows of the page on screen, and optionally the status bar. */
+  | { t: "patch"; id: number; rows: PatchRow[]; status?: [string, string]; wf?: PageWaveform }
   | { t: "bye"; reason?: string };
+
+/** New contents for one row: runs, a rule, or (with neither) blank. */
+export type PatchRow = { row: number; line?: Line; rule?: boolean };
 
 export type TabletMsg =
   | {

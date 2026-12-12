@@ -245,11 +245,16 @@ In order of effort:
 
 ### Text and fonts
 
-MVP uses **one monospaced family (regular + bold) at two sizes, on a cell
-grid**. Layout on the host is then integer arithmetic with no font-metric
-mismatch between host and tablet. The tablet rasterises glyphs once into a
-cache. At 226 dpi a 14 × 28 px cell gives roughly 96 columns × 40 rows of
-content above the input panel. Proportional text for prose is a later
+MVP uses **one monospaced family (regular + bold) on a cell grid**. Layout
+on the host is then integer arithmetic with no font-metric mismatch between
+host and tablet. The tablet rasterises glyphs once into a cache.
+
+Settled on the device (M3/M4): the default cell is **28 × 60 px, giving
+48 columns × 29 rows** on the full screen (the 14 px cell, 96 × 60, was far
+too small to read). The cell width is a runtime setting (`config`), so
+other sizes stay available. The fonts are JetBrains Mono **Medium** for
+regular and **ExtraBold** for bold: text is drawn 1-bit (no anti-aliasing),
+and the heavier weights read better that way. Proportional text for prose is a later
 refinement: same protocol, host-side metrics table.
 
 ### Markdown
@@ -288,12 +293,18 @@ markers never flash on screen and get erased.
 
 | Content | Waveform | Why |
 |---|---|---|
-| Pen ink, key-press feedback, cursor | DU (A2 if M1 shows it's faster and clean) | Fastest black/white transitions, no flash |
-| Streaming text, 1-bit glyphs | DU, partial | No flash; several non-overlapping regions can update concurrently |
-| Finished text block, optional anti-aliased re-render | GL16, partial | Greys without a full flash |
+| Pen ink, key-press feedback, cursor | A2 | Fastest black/white transitions, no flash |
+| Streaming text, 1-bit glyphs | A2, partial, changed rows only | ~150 ms per update, no flash |
 | Images | GC16, partial, on the image rect | 16 real grey levels |
-| Page turn | DU normally; GC16 full every Nth turn | Ghost cleanup |
+| Page turn | A2 over the whole screen (~215 ms); GC16 full on the first page and every 6th turn (~930 ms) | Speed, with periodic ghost cleanup |
 | Idle cleanup | GC16 full after a dirt budget is spent and the pen has been idle ~2 s | Never flashes mid-stroke |
+
+A2 can only move pixels cleanly between pure black and pure white, so
+**everything except images is drawn 1-bit, including the page shown by the
+GC16 cleanup flash**: grey edge pixels left on the panel become ghosts on
+the next A2 update. Anti-aliased text was tried with GC16 and dropped: the
+~900 ms per page was not worth a difference that was hard to see. The
+"GL16 re-render" idea is dropped too (mode 5 is unusable, see §2).
 
 The refresh scheduler coalesces: stream text is batched per line at a floor
 interval (start at 200 ms, tune in M4), an update to a region that is still
@@ -585,7 +596,7 @@ Each ends with something you can see on the device.
 | M1 | Take the screen and give it back: launcher, test card with DU / A2 / GL16 / GC16 patches, measured latency per waveform, button-chord exit | Test card appears; numbers printed; xochitl returns | — |
 | M2 | Host skeleton: Agent SDK session on the Ultra login, API key verified absent, streamed text and `canUseTool` on the Mac console | Ask a question in the terminal, approve a Bash call | Confirm `claude` is logged in with Ultra |
 | M3 | Protocol and static pages: host lays out a canned transcript, tablet renders it, hardware buttons page | Flip through a multi-page transcript | — |
-| M4 | Live streaming: Claude's reply appears on the tablet as it is generated; batching and ghost-cleanup policy tuned from `ack` timings | Type a prompt on the Mac, read the answer on e-ink | — |
+| M4 | Live streaming: Claude's reply appears on the tablet as it is generated (`console.ts --tablet`); one update in flight at a time, changes coalesced until its `ack` | Type a prompt on the Mac, read the answer on e-ink | — |
 | M5 | Soft keys and permission prompts on the tablet | Approve, always-allow and deny tool calls by tap; Esc interrupts | — |
 | M6 | Graffiti zone and input line | Write and send a prompt with no keyboard | — |
 | M7 | Free-writing box: Send, thumbnail preview, submitted to Claude as an image | Sketch something with a note, send it, Claude answers about it | — |
@@ -602,7 +613,7 @@ transport, proportional and anti-aliased text, on-device launch.
 |---|---|---|
 | Refresh latency | Typical rM1 figures are ~250 ms for DU and ~450 ms or more for GC16 [expected]. Claude streams faster than the panel can show it | Batch per line, coalesce in-flight regions, adapt the batch interval from `ack` timings; pen ink and key feedback never wait on the host |
 | Ghosting | Many DU partials leave residue, worst around code blocks and dismissed modals | Per-region dirt counters, GC16 on every Nth page turn and when idle, a manual refresh gesture; tune N in M4 |
-| Text quality under DU | DU is black/white only, so streaming text is not anti-aliased | 1-bit glyphs tuned for 226 dpi; optional GL16 re-render when a block completes |
+| Text quality under DU | DU is black/white only, so streaming text is not anti-aliased | 1-bit glyphs at a 28 px cell in Medium / ExtraBold weights; judged good enough on the device, so no grey re-render |
 | EPDC interface on kernel 5.4 | Mode numbers and struct layout are from libraries older than this kernel | M1 test card before anything depends on it; FBInk as a cross-check |
 | OS updates | Auto-update is off for now. When one is eventually taken it resets `/etc`, may change the kernel or EPDC behaviour, and re-enables password SSH | Static binary in `/home`; host checks OS version, `update-engine` and dropbear config on every connect |
 | CPU | One core at ≤ 996 MHz under `ondemand`; glyph rasterising, zstd and SSH share it with input handling | Glyph cache, 1-bit blits, input on its own thread with priority, measure in M3/M4; a `performance` governor is a runtime-only change to ask you about if needed |

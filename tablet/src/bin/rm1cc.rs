@@ -189,6 +189,30 @@ fn run(cell_w: i32) -> io::Result<&'static str> {
                 };
                 send(&TabletMsg::Ack { id, draw_ms, refresh_ms });
             }
+            Event::Host(HostMsg::Patch { id, rows, status, wf }) => {
+                let antialias = wf == PageWaveform::Gc16;
+                let waveform = match wf {
+                    PageWaveform::Du => Waveform::Du,
+                    PageWaveform::A2 => Waveform::A2,
+                    PageWaveform::Gc16 => Waveform::Gc16,
+                };
+                let start = Instant::now();
+                let mut markers = Vec::new();
+                // Partial mode: only the pixels that changed are driven, so
+                // text appearing on white does not disturb its neighbours.
+                if let Some((left, right)) = &status {
+                    page::draw_status(&mut fb, &mut text, left, right, antialias);
+                    markers.extend(fb.update(Grid::for_renderer(&text).status_rect(), waveform, UpdateMode::Partial).ok());
+                }
+                if let Some(rect) = page::draw_patch(&mut fb, &mut text, &rows, antialias) {
+                    markers.extend(fb.update(rect, waveform, UpdateMode::Partial).ok());
+                }
+                let draw_ms = start.elapsed().as_millis() as u32;
+                for m in markers {
+                    let _ = fb.wait(m);
+                }
+                send(&TabletMsg::Ack { id, draw_ms, refresh_ms: start.elapsed().as_millis() as u32 - draw_ms });
+            }
             Event::Host(HostMsg::Bye { .. }) => return Ok("host said bye"),
             Event::HostGone(why) => {
                 notice(&mut fb, &mut text, "host disconnected - returning to reMarkable");
