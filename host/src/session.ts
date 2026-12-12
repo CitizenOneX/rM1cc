@@ -101,10 +101,22 @@ export class Session {
   }
 
   /** Queue a user message. Starts a turn, or is picked up by the running one. */
-  send(text: string): void {
+  send(text: string, pngImages: Buffer[] = []): void {
     this.#queue.push({
       type: "user",
-      message: { role: "user", content: text },
+      message: {
+        role: "user",
+        content:
+          pngImages.length === 0
+            ? text
+            : [
+                ...pngImages.map((png) => ({
+                  type: "image" as const,
+                  source: { type: "base64" as const, media_type: "image/png" as const, data: png.toString("base64") },
+                })),
+                ...(text === "" ? [] : [{ type: "text" as const, text }]),
+              ],
+      },
       parent_tool_use_id: null,
     });
     this.#wake?.();

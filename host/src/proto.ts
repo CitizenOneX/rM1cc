@@ -36,8 +36,15 @@ export type HostMsg =
    * The bottom panel: soft keys and, for a prompt, text above them. Covers
    * the grid from top_row down until replaced; top_row = grid rows removes it.
    */
-  | { t: "panel"; top_row: number; blocks: Block[]; keys: SoftKey[] }
+  | { t: "panel"; top_row: number; blocks: Block[]; keys: SoftKey[]; ink?: InkArea }
+  /** Redraw some text rows of the panel without touching its keys or writing area. */
+  | { t: "panel_rows"; rows: PatchRow[] }
+  /** Act on the drawing the tablet holds; `fetch` is answered with `strokes`. */
+  | { t: "ink"; op: "undo" | "clear" | "fetch" }
   | { t: "bye"; reason?: string };
+
+/** A writing area, `h` rows tall and full width: strokes are read as characters, or kept as a drawing. */
+export type InkArea = { row: number; h: number; mode: "graffiti" | "draw" };
 
 /** A touch target on the content grid. */
 export type SoftKey = { id: string; label: string; col: number; row: number; w: number; h: number };
@@ -60,6 +67,12 @@ export type TabletMsg =
   | { t: "key"; key: "left" | "right" | "home" }
   /** A soft key was tapped. */
   | { t: "tap"; key: string }
+  /** A handwritten stroke: a character, "space", "back", "enter", "shift", "tap", or "?" (not recognised). */
+  | { t: "glyph"; name: string }
+  /** The drawing now has this many strokes. */
+  | { t: "ink"; strokes: number }
+  /** The drawing: each stroke is x0,y0,x1,y1,... within a w x h area. */
+  | { t: "strokes"; w: number; h: number; strokes: number[][] }
   | { t: "ack"; id: number; draw_ms: number; refresh_ms: number }
   | { t: "log"; msg: string }
   | { t: "bye"; reason: string };

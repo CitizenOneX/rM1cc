@@ -91,11 +91,45 @@ pub enum HostMsg {
         blocks: Vec<Block>,
         #[serde(default)]
         keys: Vec<SoftKey>,
+        /// A writing area for the pen, if the panel has one.
+        #[serde(default)]
+        ink: Option<InkArea>,
     },
+    /// Redraw some text rows of the panel (the line being written, say)
+    /// without touching its keys or the writing area. No ack is sent.
+    PanelRows { rows: Vec<PatchRow> },
+    /// Act on the drawing held by the tablet. `fetch` is answered with
+    /// `strokes`; `undo` and `clear` with `ink`.
+    Ink { op: InkOp },
     Bye {
         #[serde(default)]
         reason: String,
     },
+}
+
+/// A writing area on the content grid, `h` rows tall and full width.
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq)]
+pub struct InkArea {
+    pub row: i32,
+    pub h: i32,
+    pub mode: InkMode,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum InkMode {
+    /// Each stroke is recognised as a character, reported and erased.
+    Graffiti,
+    /// Strokes stay: a drawing, kept until cleared.
+    Draw,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum InkOp {
+    Undo,
+    Clear,
+    Fetch,
 }
 
 /// A touch target, positioned on the content grid like a block.
@@ -137,6 +171,14 @@ pub enum TabletMsg<'a> {
     Key { key: &'a str },
     /// A soft key was tapped (finger or pen); `key` is its id.
     Tap { key: &'a str },
+    /// A handwritten stroke was read: a character, or "space", "back",
+    /// "enter", "shift", "tap", or "?" when it matched nothing.
+    Glyph { name: &'a str },
+    /// The drawing changed; it now has this many strokes.
+    Ink { strokes: usize },
+    /// The drawing, in answer to `fetch`: the writing area's size and each
+    /// stroke as x0,y0,x1,y1,... relative to its top-left corner.
+    Strokes { w: i32, h: i32, strokes: &'a [Vec<i32>] },
     /// A page was drawn; `ms` is request-to-refresh-complete.
     Ack { id: u32, draw_ms: u32, refresh_ms: u32 },
     Log { msg: String },

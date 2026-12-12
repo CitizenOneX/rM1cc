@@ -1,9 +1,13 @@
-// The panel at the bottom of the tablet screen: a row of soft keys that is
-// always there, and above it, while Claude is waiting for a decision, a
-// prompt with its own keys. The tablet draws it and reports taps; all the
-// layout and meaning live here.
+// The panel at the bottom of the tablet screen. Normally a row of soft
+// keys. "Write" opens the writing panel: a line of text being composed, a
+// box for the pen (handwriting that is read stroke by stroke, a page of
+// symbol keys, or a free drawing), and its own keys. While Claude waits
+// for a decision, a prompt with answer keys takes the panel over.
+//
+// The tablet draws all this and reports taps and recognised strokes; the
+// layout and the meaning live here.
 
-import type { Block, Line, SoftKey, TabletMsg } from "./proto.ts";
+import type { Block, InkArea, Line, SoftKey, TabletMsg } from "./proto.ts";
 import type { Tablet } from "./tablet.ts";
 
 export type SoftKeyId = "esc" | "mode" | "refresh";
@@ -15,11 +19,23 @@ export type Prompt = {
   /** "row": side by side, tall (permission answers). "stack": one per line (question options). */
   layout: "row" | "stack";
 };
+export type PanelLayout = { top_row: number; blocks: Block[]; keys: SoftKey[]; ink?: InkArea };
 
-/** Grid rows taken by the soft-key row. */
+/** Grid rows taken by the bottom key row. */
 export const SOFT_ROWS = 2;
 const ROW_KEY_H = 3;
 const STACK_KEY_H = 2;
+/** Rows of the writing box for handwriting and symbols, and for drawing. */
+const WRITE_ROWS = 7;
+const DRAW_ROWS = 14;
+const INPUT_ROWS = 2;
+const CURSOR = "▌";
+
+const SYMBOLS = [
+  [".", ",", "?", "!", "'", '"', ":", ";", "-", "_", "/", "\\"],
+  ["(", ")", "[", "]", "{", "}", "<", ">", "=", "+", "*", "&"],
+  ["@", "#", "$", "%", "^", "|", "~", "`"],
+];
 
 /** Break text into lines of at most `width` cells, at spaces where possible. */
 export function wrap(text: string, width: number): string[] {
@@ -44,19 +60,121 @@ export function wrap(text: string, width: number): string[] {
   return out;
 }
 
+// --- The text being written ---
+
+/** 0: lower case. 1: the next letter is a capital. 2: capitals until turned off. */
+export type Shift = 0 | 1 | 2;
+export type Draft = { text: string; shift: Shift };
+
+/**
+ * Apply one recognised stroke (see the tablet's `glyph` message) to the
+ * draft. `submit` is set when the stroke means "send".
+ */
+export function applyGlyph(d: Draft, name: string): Draft & { submit?: boolean } {
+  switch (name) {
+    case "?":
+      return d;
+    case "space":
+      return { ...d, text: `${d.text} ` };
+    case "back":
+      return { ...d, text: [...d.text].slice(0, -1).join("") };
+    case "enter":
+      return { ...d, submit: true };
+    case "shift":
+      return { ...d, shift: ((d.shift + 1) % 3) as Shift };
+    case "tap":
+      return { ...d, text: `${d.text}.` };
+  }
+  const isLetter = /^[a-z]$/.test(name);
+  const ch = isLetter && d.shift > 0 ? name.toUpperCase() : name;
+  return { text: d.text + ch, shift: isLetter && d.shift === 1 ? 0 : d.shift };
+}
+
+/** The draft as it appears in the input rows: the tail, with a cursor. */
+export function inputLines(text: string, cols: number, rows = INPUT_ROWS): string[] {
+  const width = cols - 2;
+  const cells = [...text.replace(/\n/g, " "), CURSOR];
+  const lines: string[] = [];
+  for (let i = 0; i < cells.length; i += width) lines.push(cells.slice(i, i + width).join(""));
+  const shown = lines.slice(-rows);
+  const out = shown.map((l, i) => `${i === 0 ? (lines.length > rows ? "…" : ">") : " "} ${l}`);
+  while (out.length < rows) out.push("");
+  return out;
+}
+
+export type WriterMode = "abc" | "sym" | "draw";
+export type WriterState = { mode: WriterMode; draft: Draft; strokes: number };
+
+function writerHeader(cols: number, w: WriterState): Line {
+  if (w.mode === "draw") return [{ s: w.strokes > 0 ? `Drawing (${w.strokes} strokes). Send shows it to Claude.` : "Draw here. Send shows it to Claude.", b: true }];
+  const cells = Array<string>(cols).fill(" ");
+  const put = (col: number, s: string) => [...s].forEach((c, i) => col + i < cols && (cells[col + i] = c));
+  if (w.mode === "abc") {
+    put(0, "letters");
+    put(Math.floor((cols * 2) / 3) + 1, "digits");
+  } else {
+    put(0, "symbols");
+  }
+  if (w.strokes > 0) put(Math.floor(cols / 4), "+ drawing");
+  const caps = ["abc", "Abc", "ABC"][w.draft.shift]!;
+  put(cols - caps.length, caps);
+  return [{ s: cells.join(""), b: true }];
+}
+
+function inputBlockLines(cols: number, text: string): Line[] {
+  return inputLines(text, cols).map((s) => [{ s }]);
+}
+
+/** Layout of the writing panel. Exported for tests. */
+export function layoutWriter(cols: number, rows: number, w: WriterState): PanelLayout & { headerRow: number; inputRow: number } {
+  const keyRow = rows - SOFT_ROWS;
+  const boxRows = w.mode === "draw" ? DRAW_ROWS : WRITE_ROWS;
+  const boxTop = keyRow - boxRows;
+  const inputRow = boxTop - INPUT_ROWS;
+  const headerRow = inputRow - 1;
+  const top = headerRow - 1;
+  const blocks: Block[] = [
+    { k: "rule", row: top },
+    { k: "text", col: 0, row: headerRow, lines: [writerHeader(cols, w), ...inputBlockLines(cols, w.draft.text)] },
+  ];
+  const names: [string, string][] =
+    w.mode === "draw"
+      ? [["close", "Close"], ["abc", "abc"], ["undo", "Undo"], ["clear", "Clear"], ["send", "Send"]]
+      : [["close", "Close"], w.mode === "abc" ? ["sym", "Sym"] : ["abc", "abc"], ["draw", "Draw"], ["back", "Bksp"], ["space", "Space"], ["send", "Send"]];
+  const kw = Math.floor(cols / 6);
+  const keys: SoftKey[] = names.map(([id, label], i) => ({
+    id: `w:${id}`,
+    label,
+    col: i * kw,
+    row: keyRow,
+    // The last key takes what is left (Send is double width when drawing).
+    w: i === names.length - 1 ? cols - i * kw : kw,
+    h: SOFT_ROWS,
+  }));
+  if (w.mode === "sym") {
+    const sw = Math.floor(cols / SYMBOLS[0]!.length);
+    SYMBOLS.forEach((line, r) =>
+      line.forEach((ch, c) => keys.push({ id: `s:${ch}`, label: ch, col: c * sw, row: boxTop + r * 2, w: sw, h: 2 })),
+    );
+    return { top_row: top, blocks, keys, headerRow, inputRow };
+  }
+  return { top_row: top, blocks, keys, ink: { row: boxTop, h: boxRows, mode: w.mode === "draw" ? "draw" : "graffiti" }, headerRow, inputRow };
+}
+
 /** What to send to the tablet for a grid of cols x rows. Exported for tests. */
 export function layoutPanel(
   cols: number,
   rows: number,
   modeLabel: string,
   prompt: { spec: Prompt; seq: number } | null,
-): { top_row: number; blocks: Block[]; keys: SoftKey[] } {
+): PanelLayout {
   const softRow = rows - SOFT_ROWS;
-  const side = Math.floor(cols / 4);
+  const side = Math.floor(cols / 5);
   const keys: SoftKey[] = [
     { id: "esc", label: "Esc", col: 0, row: softRow, w: side, h: SOFT_ROWS },
-    { id: "mode", label: modeLabel, col: side, row: softRow, w: cols - 2 * side, h: SOFT_ROWS },
-    { id: "refresh", label: "Refresh", col: cols - side, row: softRow, w: side, h: SOFT_ROWS },
+    { id: "mode", label: modeLabel, col: side, row: softRow, w: cols - 3 * side, h: SOFT_ROWS },
+    { id: "refresh", label: "Refresh", col: cols - 2 * side, row: softRow, w: side, h: SOFT_ROWS },
+    { id: "write", label: "Write", col: cols - side, row: softRow, w: side, h: SOFT_ROWS },
   ];
   if (!prompt) return { top_row: softRow, blocks: [], keys };
 
@@ -92,6 +210,15 @@ export function layoutPanel(
   return { top_row: top, blocks, keys };
 }
 
+export type PanelHandlers = {
+  /** One of the always-present keys was tapped. */
+  onSoftKey(id: SoftKeyId): void;
+  /** How many transcript rows the panel hides now (0 when it is just the key row). */
+  onCovered(rows: number): void;
+  /** Something written on the tablet was sent: text, and a drawing's strokes if there was one. */
+  onSubmit(text: string, strokes: number[][] | null): void;
+};
+
 export class Panel {
   #tablet: Tablet;
   #cols = 0;
@@ -99,26 +226,33 @@ export class Panel {
   #modeLabel = "Mode";
   #seq = 0;
   #open: { spec: Prompt; seq: number; resolve: (id: string | null) => void } | null = null;
-  #onSoftKey: (id: SoftKeyId) => void;
-  #onCovered: (rows: number) => void;
+  #writer: WriterState | null = null;
+  /** Kept while the writing panel is closed, so nothing written is lost. */
+  #draft: Draft = { text: "", shift: 0 };
+  #strokes = 0;
+  #awaitingStrokes = false;
+  #h: PanelHandlers;
 
-  /**
-   * `onSoftKey` hears the always-present keys. `onCovered` is told how many
-   * transcript rows the prompt currently hides (0 when none is open).
-   */
-  constructor(tablet: Tablet, onSoftKey: (id: SoftKeyId) => void, onCovered: (rows: number) => void) {
+  constructor(tablet: Tablet, handlers: PanelHandlers) {
     this.#tablet = tablet;
-    this.#onSoftKey = onSoftKey;
-    this.#onCovered = onCovered;
+    this.#h = handlers;
     tablet.on("message", (m: TabletMsg) => {
       if (m.t === "hello") {
         this.#cols = m.cols;
         this.#rows = m.rows;
         this.#send();
-      } else if (m.t === "tap") {
-        if (m.key === "esc" || m.key === "mode" || m.key === "refresh") return this.#onSoftKey(m.key);
-        const open = this.#open;
-        if (open && m.key.startsWith(`p${open.seq}:`)) this.#settle(m.key.slice(`p${open.seq}:`.length));
+      } else if (m.t === "tap") this.#tap(m.key);
+      else if (m.t === "key" && m.key === "home") this.toggleWriter();
+      else if (m.t === "glyph") this.#glyph(m.name);
+      else if (m.t === "ink") {
+        this.#strokes = m.strokes;
+        if (this.#writer) {
+          this.#writer.strokes = m.strokes;
+          this.#sendRows(true);
+        }
+      } else if (m.t === "strokes" && this.#awaitingStrokes) {
+        this.#awaitingStrokes = false;
+        this.#finishSubmit(m.strokes.length > 0 ? m.strokes : null);
       }
     });
   }
@@ -127,10 +261,20 @@ export class Panel {
     return this.#open !== null;
   }
 
+  get writing(): boolean {
+    return this.#writer !== null;
+  }
+
   setModeLabel(label: string): void {
     if (label === this.#modeLabel) return;
     this.#modeLabel = label;
-    this.#send();
+    if (!this.#open && !this.#writer) this.#send();
+  }
+
+  /** Open or close the writing panel. What was written is kept. */
+  toggleWriter(): void {
+    this.#writer = this.#writer ? null : { mode: "abc", draft: this.#draft, strokes: this.#strokes };
+    if (!this.#open) this.#send();
   }
 
   /**
@@ -161,15 +305,91 @@ export class Panel {
     open.resolve(id);
   }
 
+  #tap(key: string): void {
+    const open = this.#open;
+    if (key === "esc" || key === "mode" || key === "refresh") return this.#h.onSoftKey(key);
+    if (key === "write") return this.toggleWriter();
+    if (open) {
+      if (key.startsWith(`p${open.seq}:`)) this.#settle(key.slice(`p${open.seq}:`.length));
+      return;
+    }
+    const w = this.#writer;
+    if (!w) return;
+    if (key.startsWith("s:")) {
+      w.draft.text += key.slice(2);
+      return this.#sendRows(false);
+    }
+    switch (key) {
+      case "w:close":
+        return this.toggleWriter();
+      case "w:abc":
+      case "w:sym":
+      case "w:draw":
+        w.mode = key.slice(2) as WriterMode;
+        return this.#send();
+      case "w:back":
+      case "w:space":
+        return this.#glyph(key.slice(2));
+      case "w:undo":
+      case "w:clear":
+        return this.#tablet.send({ t: "ink", op: key === "w:undo" ? "undo" : "clear" });
+      case "w:send":
+        return this.#submit();
+    }
+  }
+
+  #glyph(name: string): void {
+    const w = this.#writer;
+    if (!w || this.#open) return;
+    const shiftBefore = w.draft.shift;
+    const next = applyGlyph(w.draft, name);
+    w.draft.text = next.text;
+    w.draft.shift = next.shift;
+    if (next.submit) return this.#submit();
+    this.#sendRows(shiftBefore !== next.shift);
+  }
+
+  #submit(): void {
+    const w = this.#writer;
+    if (!w || this.#awaitingStrokes) return;
+    if (w.draft.text.trim() === "" && this.#strokes === 0) return;
+    if (this.#strokes === 0) return this.#finishSubmit(null);
+    this.#awaitingStrokes = true;
+    this.#tablet.send({ t: "ink", op: "fetch" });
+  }
+
+  #finishSubmit(strokes: number[][] | null): void {
+    const text = this.#draft.text.trim();
+    this.#draft = { text: "", shift: 0 };
+    this.#strokes = 0;
+    this.#writer = null;
+    if (strokes) this.#tablet.send({ t: "ink", op: "clear" });
+    this.#send();
+    this.#h.onSubmit(text, strokes);
+  }
+
+  /** Redraw just the text rows of the writing panel: the pen may be mid-stroke. */
+  #sendRows(header: boolean): void {
+    const w = this.#writer;
+    if (!w || this.#open || this.#rows === 0) return;
+    const l = layoutWriter(this.#cols, this.#rows, w);
+    const rows = inputLines(w.draft.text, this.#cols).map((s, i) => ({ row: l.inputRow + i, line: [{ s }] }));
+    if (header) rows.unshift({ row: l.headerRow, line: writerHeader(this.#cols, w) });
+    this.#tablet.send({ t: "panel_rows", rows });
+  }
+
   #send(): void {
     if (this.#rows === 0) return; // no hello yet
-    const p = layoutPanel(this.#cols, this.#rows, this.#modeLabel, this.#open);
-    // Opening: the view must stop drawing under the prompt before it
-    // appears. Closing: the tablet clears the area first, then the view
+    const p: PanelLayout =
+      this.#open || !this.#writer
+        ? layoutPanel(this.#cols, this.#rows, this.#modeLabel, this.#open)
+        : (({ headerRow: _h, inputRow: _i, ...rest }) => rest)(layoutWriter(this.#cols, this.#rows, this.#writer));
+    // Growing: the view must stop drawing under the panel before it
+    // appears. Shrinking: the tablet clears the area first, then the view
     // fills the rows back in.
     const covered = this.#rows - SOFT_ROWS - p.top_row;
-    if (covered > 0) this.#onCovered(covered);
+    if (covered > 0) this.#h.onCovered(covered);
     this.#tablet.send({ t: "panel", ...p });
-    if (covered === 0) this.#onCovered(0);
+    if (covered === 0) this.#h.onCovered(0);
   }
 }
