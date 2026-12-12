@@ -36,7 +36,7 @@ export type HostMsg =
    * The bottom panel: soft keys and, for a prompt, text above them. Covers
    * the grid from top_row down until replaced; top_row = grid rows removes it.
    */
-  | { t: "panel"; top_row: number; blocks: Block[]; keys: SoftKey[]; ink?: InkArea }
+  | { t: "panel"; top_row: number; blocks: Block[]; keys: SoftKey[]; ink?: InkArea; card?: boolean }
   /** Redraw some text rows of the panel without touching its keys or writing area. */
   | { t: "panel_rows"; rows: PatchRow[] }
   /** Act on the drawing the tablet holds; `fetch` is answered with `strokes`. */

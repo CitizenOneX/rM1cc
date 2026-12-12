@@ -62,6 +62,13 @@ test("taps answer the open prompt; stale taps and dismissals do not", async () =
   assert.equal(await first, "3");
   assert.equal(panel.promptOpen, false);
   assert.deepEqual(covered, [0, 6, 0]);
+  // The reference card hides the whole page; closing it uncovers only after the tablet is told.
+  t.emit("message", { t: "tap", key: "write" });
+  t.emit("message", { t: "tap", key: "w:help" });
+  assert.equal((t.sent.at(-1) as { card?: boolean }).card, true);
+  t.emit("message", { t: "tap", key: "w:help" });
+  t.emit("message", { t: "tap", key: "w:close" });
+  assert.deepEqual(covered, [0, 6, 0, 11, 27, 11, 0]);
 
   const second = panel.choose(spec);
   t.emit("message", { t: "tap", key: "p1:1" }); // the old prompt's key
@@ -110,7 +117,7 @@ test("the writing panel: keys under the box, symbols replace the box", () => {
   const abc = layoutWriter(48, 29, { mode: "abc", draft: { text: "", shift: 1 }, strokes: 0 });
   assert.deepEqual(abc.ink, { row: 20, h: 7, mode: "graffiti" });
   assert.equal(abc.top_row, 16);
-  assert.deepEqual(abc.keys.map((k) => k.id), ["w:close", "w:sym", "w:draw", "w:back", "w:space", "w:send"]);
+  assert.deepEqual(abc.keys.map((k) => k.id), ["w:close", "w:sym", "w:draw", "w:help", "w:back", "w:space", "w:send"]);
   const header = abc.blocks[1]!;
   assert.ok(header.k === "text" && header.lines[0]![0]!.s.endsWith("Abc") && header.lines[0]![0]!.s.startsWith("letters"));
 

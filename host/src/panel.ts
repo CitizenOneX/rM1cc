@@ -19,7 +19,7 @@ export type Prompt = {
   /** "row": side by side, tall (permission answers). "stack": one per line (question options). */
   layout: "row" | "stack";
 };
-export type PanelLayout = { top_row: number; blocks: Block[]; keys: SoftKey[]; ink?: InkArea };
+export type PanelLayout = { top_row: number; blocks: Block[]; keys: SoftKey[]; ink?: InkArea; card?: boolean };
 
 /** Grid rows taken by the bottom key row. */
 export const SOFT_ROWS = 2;
@@ -103,7 +103,13 @@ export function inputLines(text: string, cols: number, rows = INPUT_ROWS): strin
 }
 
 export type WriterMode = "abc" | "sym" | "draw";
-export type WriterState = { mode: WriterMode; draft: Draft; strokes: number };
+export type WriterState = {
+  mode: WriterMode;
+  draft: Draft;
+  strokes: number;
+  /** Show the stroke reference card in place of the transcript. */
+  help?: boolean;
+};
 
 function writerHeader(cols: number, w: WriterState): Line {
   if (w.mode === "draw") return [{ s: w.strokes > 0 ? `Drawing (${w.strokes} strokes). Send shows it to Claude.` : "Draw here. Send shows it to Claude.", b: true }];
@@ -140,8 +146,8 @@ export function layoutWriter(cols: number, rows: number, w: WriterState): PanelL
   const names: [string, string][] =
     w.mode === "draw"
       ? [["close", "Close"], ["abc", "abc"], ["undo", "Undo"], ["clear", "Clear"], ["send", "Send"]]
-      : [["close", "Close"], w.mode === "abc" ? ["sym", "Sym"] : ["abc", "abc"], ["draw", "Draw"], ["back", "Bksp"], ["space", "Space"], ["send", "Send"]];
-  const kw = Math.floor(cols / 6);
+      : [["close", "Close"], w.mode === "abc" ? ["sym", "Sym"] : ["abc", "abc"], ["draw", "Draw"], ["help", "Help"], ["back", "Bksp"], ["space", "Space"], ["send", "Send"]];
+  const kw = Math.floor(cols / (w.mode === "draw" ? 6 : 7));
   const keys: SoftKey[] = names.map(([id, label], i) => ({
     id: `w:${id}`,
     label,
@@ -158,7 +164,8 @@ export function layoutWriter(cols: number, rows: number, w: WriterState): PanelL
     );
     return { top_row: top, blocks, keys, headerRow, inputRow };
   }
-  return { top_row: top, blocks, keys, ink: { row: boxTop, h: boxRows, mode: w.mode === "draw" ? "draw" : "graffiti" }, headerRow, inputRow };
+  const ink: InkArea = { row: boxTop, h: boxRows, mode: w.mode === "draw" ? "draw" : "graffiti" };
+  return { top_row: top, blocks, keys, ink, ...(w.help && w.mode === "abc" ? { card: true } : {}), headerRow, inputRow };
 }
 
 /** What to send to the tablet for a grid of cols x rows. Exported for tests. */
@@ -231,6 +238,7 @@ export class Panel {
   #draft: Draft = { text: "", shift: 0 };
   #strokes = 0;
   #awaitingStrokes = false;
+  #covered = 0;
   #h: PanelHandlers;
 
   constructor(tablet: Tablet, handlers: PanelHandlers) {
@@ -326,6 +334,10 @@ export class Panel {
       case "w:sym":
       case "w:draw":
         w.mode = key.slice(2) as WriterMode;
+        w.help = false;
+        return this.#send();
+      case "w:help":
+        w.help = !w.help;
         return this.#send();
       case "w:back":
       case "w:space":
@@ -386,10 +398,12 @@ export class Panel {
         : (({ headerRow: _h, inputRow: _i, ...rest }) => rest)(layoutWriter(this.#cols, this.#rows, this.#writer));
     // Growing: the view must stop drawing under the panel before it
     // appears. Shrinking: the tablet clears the area first, then the view
-    // fills the rows back in.
-    const covered = this.#rows - SOFT_ROWS - p.top_row;
-    if (covered > 0) this.#h.onCovered(covered);
+    // fills the rows back in. The reference card hides the whole page.
+    const covered = p.card ? this.#rows - SOFT_ROWS : this.#rows - SOFT_ROWS - p.top_row;
+    const growing = covered >= this.#covered;
+    if (growing) this.#h.onCovered(covered);
     this.#tablet.send({ t: "panel", ...p });
-    if (covered === 0) this.#h.onCovered(0);
+    if (!growing) this.#h.onCovered(covered);
+    this.#covered = covered;
   }
 }

@@ -94,6 +94,10 @@ pub enum HostMsg {
         /// A writing area for the pen, if the panel has one.
         #[serde(default)]
         ink: Option<InkArea>,
+        /// Show the handwriting reference card in place of the page, in
+        /// the whole area above the panel.
+        #[serde(default)]
+        card: bool,
     },
     /// Redraw some text rows of the panel (the line being written, say)
     /// without touching its keys or the writing area. No ack is sent.

@@ -37,6 +37,7 @@ struct Panel {
     blocks: Vec<Block>,
     keys: Vec<SoftKey>,
     ink: Option<InkArea>,
+    card: bool,
     /// Text rows replaced since the panel was sent (`panel_rows`).
     rows: Vec<PatchRow>,
 }
@@ -162,10 +163,29 @@ fn pointer_reader(tx: mpsc::Sender<Event>) {
         send(&TabletMsg::Log { msg: "cannot open the pen or touch device; soft keys will not respond".into() });
         return;
     };
+    // The kernel only reports an axis when its value changes, so a touch
+    // that repeats a coordinate from before we started would arrive
+    // without it. Start from the values the kernel already holds.
+    let current = |f: &File, axis: u32| -> i32 {
+        // EVIOCGABS(axis): read a 24-byte input_absinfo; the value comes first.
+        let mut info = [0i32; 6];
+        let request = (2u32 << 30) | (24 << 16) | ((b'E' as u32) << 8) | (0x40 + axis);
+        unsafe { libc::ioctl(f.as_raw_fd(), request as _, info.as_mut_ptr()) };
+        info[0]
+    };
     // Pen: raw position, tip down, down already reported.
-    let (mut pen_x, mut pen_y, mut pen_tip, mut pen_sent) = (0, 0, false, false);
+    let (mut pen_x, mut pen_y, mut pen_tip, mut pen_sent) = (current(&pen, 0), current(&pen, 1), false, false);
     // Touch: current slot, slot 0 position, slot 0 in contact, down reported.
-    let (mut slot, mut t_x, mut t_y, mut t_on, mut t_sent) = (0, 0, 0, false, false);
+    // Multi-touch positions are kept per slot and need their own query.
+    let slot0 = |f: &File, axis: u32| -> i32 {
+        // EVIOCGMTSLOTS: the axis code, then one value per slot.
+        let mut buf = [0i32; 33];
+        buf[0] = axis as i32;
+        let request = (2u32 << 30) | ((33 * 4) << 16) | ((b'E' as u32) << 8) | 0x0a;
+        unsafe { libc::ioctl(f.as_raw_fd(), request as _, buf.as_mut_ptr()) };
+        buf[1]
+    };
+    let (mut slot, mut t_x, mut t_y, mut t_on, mut t_sent) = (current(&touch, 47), slot0(&touch, 53), slot0(&touch, 54), false, false);
     let mut buf = [0u8; 16 * 64];
     loop {
         let mut pfds = [
@@ -232,7 +252,13 @@ fn show_key(fb: &mut Framebuffer, text: &mut TextRenderer, key: &SoftKey, presse
 
 /// Draw the panel: text, replaced rows, keys, the writing frame and any
 /// drawing. The caller clears the area first.
-fn paint_panel(fb: &mut Framebuffer, text: &mut TextRenderer, p: &Panel, drawing: &[Vec<(i32, i32)>]) {
+fn paint_panel(fb: &mut Framebuffer, text: &mut TextRenderer, p: &Panel, drawing: &[Vec<(i32, i32)>], recogniser: &Recogniser) {
+    if p.card {
+        let g = Grid::for_renderer(text);
+        let area = Rect::new(g.margin_x, g.content_top, g.cols * g.cell_w, p.top_row * g.cell_h);
+        fb.fill(Rect::new(0, g.status_h, rm1cc::device::SCREEN_W, g.content_top - g.status_h + area.h), WHITE);
+        rm1cc::card::draw_card(fb, text, recogniser, area);
+    }
     page::draw_panel(fb, text, &p.blocks, &p.keys);
     page::draw_patch(fb, text, &p.rows, false);
     if let Some(area) = &p.ink {
@@ -353,7 +379,7 @@ fn run(cell_w: i32) -> io::Result<&'static str> {
                 page::draw_blocks(&mut fb, &mut text, &blocks, antialias);
                 if let Some(p) = &panel {
                     fb.fill(page::panel_rect(&Grid::for_renderer(&text), p.top_row), WHITE);
-                    paint_panel(&mut fb, &mut text, p, &drawing);
+                    paint_panel(&mut fb, &mut text, p, &drawing, &recogniser);
                     pressed = None;
                     stroke = None;
                 }
@@ -401,15 +427,19 @@ fn run(cell_w: i32) -> io::Result<&'static str> {
                 let draw_ms = start.elapsed().as_millis() as u32;
                 let _ = pending_tx.send(Pending { id, draw_ms, since: Instant::now(), markers });
             }
-            Event::Host(HostMsg::Panel { top_row, blocks, keys, ink }) => {
+            Event::Host(HostMsg::Panel { top_row, blocks, keys, ink, card }) => {
                 let g = Grid::for_renderer(&text);
                 let top_row = top_row.clamp(0, g.rows);
                 // Clear whichever is taller, the old panel or the new one.
                 let old_top = panel.as_ref().map_or(g.rows, |p| p.top_row);
-                let rect = page::panel_rect(&g, old_top.min(top_row));
+                // The card fills the page area, so showing or removing it
+                // repaints everything below the status bar; the host then
+                // sends the page's rows again.
+                let had_card = panel.as_ref().is_some_and(|p| p.card);
+                let rect = if card || had_card { g.content_rect() } else { page::panel_rect(&g, old_top.min(top_row)) };
                 fb.fill(rect, WHITE);
-                let new = Panel { top_row, blocks, keys, ink, rows: Vec::new() };
-                paint_panel(&mut fb, &mut text, &new, &drawing);
+                let new = Panel { top_row, blocks, keys, ink, card, rows: Vec::new() };
+                paint_panel(&mut fb, &mut text, &new, &drawing, &recogniser);
                 pressed = None;
                 stroke = None;
                 panel = (top_row < g.rows).then_some(new);
