@@ -489,7 +489,9 @@ fires when a tool call falls through to a prompt, and for `AskUserQuestion`.
   - Denying with a note is typed on the Mac (`3 not that file`). On the
     tablet, deny and then write the follow-up.
 - `AskUserQuestion`: each option is a full-width key; multi-select options
-  toggle, with a **Done** key. "Other" is typed on the Mac for now.
+  toggle, with a **Done** key. **Other: write an answer** opens the writing
+  panel; Send returns what was written as the answer (a prompt being
+  drafted is put aside and comes back afterwards).
 - If `signal` aborts, the prompt closes. Key ids carry the prompt's sequence
   number, so a late tap on an old prompt cannot answer a newer one.
 - Calls already allowed by rules or the permission mode never reach the
@@ -641,7 +643,8 @@ What that cannot show, and needs a person:
 - **Ghosting** after long use with the panels opening and closing.
 
 Not built: sleep while the renderer runs (§9), images in the transcript,
-handwritten "Other" answers and deny notes, prompt history.
+a handwritten note with a denial (deny, then write the follow-up), prompt
+history.
 
 Phase 2 ideas: images in the transcript, Wi-Fi (already works by pointing
 `RM1CC_HOST` at another ssh alias, untested), on-device launch.

@@ -200,3 +200,29 @@ test("Fix: the last stroke is corrected and taught", () => {
   const after = lastPanel().blocks[1]!;
   assert.ok(after.k === "text" && after.lines[1]![0]!.s === "> Hv7▌");
 });
+
+test("compose: a written answer, with the prompt being drafted put aside", async () => {
+  const t = fake();
+  const sent: string[] = [];
+  const panel = new Panel(t, { onSoftKey: () => {}, onCovered: () => {}, onSubmit: (text) => sent.push(text) });
+  t.hello();
+  const say = (m: object) => t.emit("message", m);
+  say({ t: "tap", key: "write" });
+  say({ t: "glyph", name: "x" }); // a prompt in progress
+  say({ t: "tap", key: "w:close" });
+
+  const answer = panel.compose("your answer");
+  say({ t: "tap", key: "w:send" }); // nothing written: ignored
+  for (const name of ["o", "k"]) say({ t: "glyph", name });
+  say({ t: "tap", key: "w:send" });
+  assert.equal(await answer, "ok");
+  assert.deepEqual(sent, []); // it was an answer, not a prompt
+
+  const closed = panel.compose("your answer");
+  say({ t: "tap", key: "w:close" });
+  assert.equal(await closed, null);
+
+  say({ t: "tap", key: "write" }); // the draft is still there
+  say({ t: "tap", key: "w:send" });
+  assert.deepEqual(sent, ["x"]);
+});

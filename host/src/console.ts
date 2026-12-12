@@ -133,6 +133,7 @@ async function answerQuestions(req: PermissionRequest): Promise<PermissionResult
         id: String(i),
         label: `${q.multiSelect ? (picked.has(i) ? "[x] " : "[ ] ") : `${i + 1} `}${o.label}`,
       }));
+      if (panel) choices.push({ id: "other", label: "Other: write an answer" });
       if (q.multiSelect) choices.push({ id: "done", label: "Done" });
       const answer = await askBoth(
         q.multiSelect ? "numbers (comma separated) or text> " : "number or text> ",
@@ -147,6 +148,13 @@ async function answerQuestions(req: PermissionRequest): Promise<PermissionResult
           .map((t) => q.options[Number.parseInt(t.trim(), 10) - 1]?.label)
           .filter((l): l is string => l !== undefined);
         answers[q.question] = picks.length > 0 ? picks.join(", ") : line;
+        break;
+      }
+      if (answer.tap === "other") {
+        const written = (await panel?.compose("your answer", req.signal)) ?? null;
+        if (written === null) continue; // closed without answering: show the question again
+        say(`(tablet: ${written})`);
+        answers[q.question] = written;
         break;
       }
       if (answer.tap !== "done") {

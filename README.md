@@ -38,7 +38,8 @@ tools/doctor.sh
 | **Refresh** | Redraw cleanly if the screen has ghosting |
 
 When Claude asks permission or asks a question, the answers appear as keys.
-You can also answer in the terminal; whichever comes first counts.
+You can also answer in the terminal; whichever comes first counts. A
+question's **Other** key lets you write your own answer.
 
 Keys act when you lift off. Hold one for over a second and a half to cancel.
 

@@ -108,6 +108,8 @@ export type WriterState = {
   help?: boolean;
   /** A short message in the header, until the next stroke. */
   note?: string;
+  /** Shown in the header when what is being written is an answer, not a prompt. */
+  title?: string;
 };
 
 function writerHeader(cols: number, w: WriterState): Line {
@@ -122,7 +124,7 @@ function writerHeader(cols: number, w: WriterState): Line {
   } else {
     put(0, "symbols");
   }
-  const middle = w.note ?? (w.strokes > 0 ? "+ drawing" : "");
+  const middle = w.note ?? w.title ?? (w.strokes > 0 ? "+ drawing" : "");
   put(9, [...middle].slice(0, digitsCol - 10).join(""));
   const caps = ["abc", "Abc", "ABC"][w.draft.shift]!;
   put(cols - caps.length, caps);
@@ -245,6 +247,8 @@ export class Panel {
   #strokes = 0;
   #awaitingStrokes = false;
   #covered = 0;
+  /** Set while the writing panel is collecting an answer for `compose`. */
+  #answer: { resolve: (text: string | null) => void; saved: Draft } | null = null;
   /** The last handwritten stroke: what it was read as, and the draft before it. */
   #last: { before: Draft } | null = null;
   #h: PanelHandlers;
@@ -296,8 +300,37 @@ export class Panel {
 
   /** Open or close the writing panel. What was written is kept. */
   toggleWriter(): void {
+    if (this.#writer && this.#answer) return this.#endAnswer(null);
     this.#writer = this.#writer ? null : { mode: "abc", draft: this.#draft, strokes: this.#strokes };
     if (!this.#open) this.#send();
+  }
+
+  /**
+   * Open the writing panel for a written answer (to a question's "Other",
+   * say). Resolves with the text on Send, or null if the panel is closed
+   * or the signal aborts. A prompt being drafted is put aside and comes
+   * back afterwards.
+   */
+  compose(title: string, signal?: AbortSignal): Promise<string | null> {
+    if (this.#answer) this.#endAnswer(null);
+    return new Promise((resolve) => {
+      this.#answer = { resolve, saved: this.#draft };
+      this.#draft = { text: "", shift: 0 };
+      this.#writer = { mode: "abc", draft: this.#draft, strokes: this.#strokes, title };
+      signal?.addEventListener("abort", () => this.#answer?.resolve === resolve && this.#endAnswer(null), { once: true });
+      if (!this.#open) this.#send();
+    });
+  }
+
+  #endAnswer(text: string | null): void {
+    const answer = this.#answer;
+    if (!answer) return;
+    this.#answer = null;
+    this.#draft = answer.saved;
+    this.#writer = null;
+    this.#last = null;
+    if (!this.#open) this.#send();
+    answer.resolve(text);
   }
 
   /**
@@ -407,6 +440,11 @@ export class Panel {
   #submit(): void {
     const w = this.#writer;
     if (!w || this.#awaitingStrokes) return;
+    if (this.#answer) {
+      // An answer is text only; a drawing stays on the tablet for later.
+      const text = w.draft.text.trim();
+      return text === "" ? undefined : this.#endAnswer(text);
+    }
     if (w.draft.text.trim() === "" && this.#strokes === 0) return;
     if (this.#strokes === 0) return this.#finishSubmit(null);
     this.#awaitingStrokes = true;
