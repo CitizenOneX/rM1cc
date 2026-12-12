@@ -484,10 +484,11 @@ fires when a tool call falls through to a prompt, and for `AskUserQuestion`.
   - Title: `Allow <tool>?`. Body: the Bash command and its description; for
     Edit and Write the file (relative to the working folder) and the first
     lines removed and added; the URL for WebFetch. Long bodies are cut.
-  - Keys: **1 Allow once**; **2 Always allow** (only when the SDK offers
-    rules for it), which allows and applies those rules; **3 Deny**.
-  - Denying with a note is typed on the Mac (`3 not that file`). On the
-    tablet, deny and then write the follow-up.
+  - Keys: **Allow**; **Always** (only when the SDK offers rules for it),
+    which allows and applies those rules; **Deny**; **Deny+note**, which
+    opens the writing panel so the reason Claude is given can be
+    handwritten (closing it without sending shows the question again).
+  - On the Mac the same answers are `1`, `2`, `3`, or `3 not that file`.
 - `AskUserQuestion`: each option is a full-width key; multi-select options
   toggle, with a **Done** key. **Other: write an answer** opens the writing
   panel; Send returns what was written as the answer (a prompt being

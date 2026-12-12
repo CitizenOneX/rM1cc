@@ -181,21 +181,34 @@ async function requestPermission(req: PermissionRequest): Promise<PermissionResu
   say(`\n--- permission: ${req.toolName} ---\n${summary}`);
   const canAlways = req.alwaysRules.length > 0;
   say(`  1. Allow once${canAlways ? "\n  2. Always allow" : ""}\n  3. Deny`);
+  // Short labels: four keys share the 48-column row on the tablet.
   const choices: Choice[] = [
-    { id: "1", label: "1 Allow once" },
-    ...(canAlways ? [{ id: "2", label: "2 Always allow" }] : []),
-    { id: "3", label: "3 Deny" },
+    { id: "1", label: "Allow" },
+    ...(canAlways ? [{ id: "2", label: "Always" }] : []),
+    { id: "3", label: "Deny" },
+    ...(panel ? [{ id: "why", label: "Deny+note" }] : []),
   ];
-  const answer = await askBoth("1/2/3> ", { title: `Allow ${req.toolName}?`, body: summary, choices, layout: "row" }, req.signal);
-  if (answer === null) {
-    return { behavior: "deny", message: req.signal.aborted ? "Request was cancelled." : "The user denied this action." };
+  for (;;) {
+    const answer = await askBoth("1/2/3> ", { title: `Allow ${req.toolName}?`, body: summary, choices, layout: "row" }, req.signal);
+    if (answer === null) {
+      return { behavior: "deny", message: req.signal.aborted ? "Request was cancelled." : "The user denied this action." };
+    }
+    const choice = "tap" in answer ? answer.tap : answer.line.trim();
+    if (choice === "1") return { behavior: "allow" };
+    if (choice === "2" && canAlways) return { behavior: "allow", updatedPermissions: req.alwaysRules };
+    if ("tap" in answer && choice === "why") {
+      const written = (await panel?.compose("why not", req.signal)) ?? null;
+      if (written === null) {
+        if (req.signal.aborted) return { behavior: "deny", message: "Request was cancelled." };
+        continue; // closed without writing: ask again
+      }
+      say(`(tablet: ${written})`);
+      return { behavior: "deny", message: written || "The user denied this action." };
+    }
+    // Anything that is not 1 or 2 denies; extra text becomes the note Claude sees.
+    const note = choice.replace(/^3\s*/, "");
+    return { behavior: "deny", message: note || "The user denied this action." };
   }
-  const choice = "tap" in answer ? answer.tap : answer.line.trim();
-  if (choice === "1") return { behavior: "allow" };
-  if (choice === "2" && canAlways) return { behavior: "allow", updatedPermissions: req.alwaysRules };
-  // Anything that is not 1 or 2 denies; extra text becomes the note Claude sees.
-  const note = choice.replace(/^3\s*/, "");
-  return { behavior: "deny", message: note || "The user denied this action." };
 }
 
 // --- Optional mirror of the conversation on the tablet ---
