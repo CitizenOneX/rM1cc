@@ -189,7 +189,7 @@ rl.on("line", (line) => {
   busy = true;
   transcript.addUser(text);
   tabletStatus = "working…";
-  view?.follow();
+  view?.showLatest();
   session.send(text);
 });
 // Ctrl+C: interrupt a running turn; when idle (or pressed twice), quit.

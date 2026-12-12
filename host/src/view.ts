@@ -21,8 +21,11 @@ export class View {
   #gridRows = 0;
   #wf: PageWaveform;
 
-  /** Page the user is looking at; null means "follow the newest page". */
-  #pinned: number | null = null;
+  /**
+   * Page the user is looking at. It never advances on its own: text streams
+   * far faster than anyone reads, so the reader turns the page.
+   */
+  #page = 0;
   /** What the tablet currently shows. */
   #shown: { page: number; rows: Row[]; status: string } | null = null;
   #inFlight = false;
@@ -61,18 +64,17 @@ export class View {
     if (!this.#inFlight) this.#flush();
   }
 
-  /** Jump back to following the newest page. */
-  follow(): void {
-    this.#pinned = null;
+  /** Jump to what is currently the last page (e.g. a prompt just sent) and stay there. */
+  showLatest(): void {
+    this.#page = paginate(this.#source().rows, this.#gridRows || 1).length - 1;
     this.invalidate();
   }
 
   turn(delta: number): void {
     const pages = paginate(this.#source().rows, this.#gridRows).length;
-    const current = this.#pinned ?? pages - 1;
-    const next = Math.min(pages - 1, Math.max(0, current + delta));
-    // Reaching the last page resumes following.
-    this.#pinned = next === pages - 1 ? null : next;
+    const next = Math.min(pages - 1, Math.max(0, this.#page + delta));
+    if (next === this.#page) return;
+    this.#page = next;
     this.invalidate();
   }
 
@@ -81,9 +83,11 @@ export class View {
     this.#dirty = false;
     const { status, rows } = this.#source();
     const pages = paginate(rows, this.#gridRows);
-    const page = Math.min(this.#pinned ?? pages.length - 1, pages.length - 1);
+    const page = Math.min(this.#page, pages.length - 1);
+    this.#page = page;
     const want = pages[page]!;
-    const right = `${this.#pinned === null ? "" : "◂ "}${page + 1}/${pages.length}`;
+    // The arrow says there is more to read after this page.
+    const right = `${page + 1}/${pages.length}${page < pages.length - 1 ? " ▸" : ""}`;
     const statusKey = `${status}\n${right}`;
 
     if (!this.#shown || this.#shown.page !== page) {
