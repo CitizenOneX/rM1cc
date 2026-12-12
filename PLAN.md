@@ -369,6 +369,7 @@ Everything so far is JSON, which keeps the link easy to log:
 | `panel` | The bottom panel: text, soft keys, optional writing box, optional reference card. Stays until replaced | `top_row`, `blocks[]`, `keys[]`, `ink?`, `card?` |
 | `panel_rows` | Redraw text rows of the panel only (the line being written) | `rows[]` |
 | `ink` | Act on the drawing the tablet holds | `op`: `undo`, `clear`, `fetch` |
+| `learn` | The last stroke was meant to be this character: remember it | `name` |
 | `bye` | Clean shutdown | `reason` |
 
 Blocks are `text` (`col`, `row`, lines of styled runs, already wrapped) and
@@ -384,7 +385,8 @@ combining mark, which is drawn over the cell before it. Keys are
 | `ack` | A `page` or `patch` has finished refreshing | `id`, `draw_ms`, `refresh_ms` |
 | `key` | Hardware button released | `left`, `right`, `home` |
 | `tap` | Soft key tapped (finger or pen) | `key` |
-| `glyph` | A handwritten stroke was read | a character, or `space`, `back`, `enter`, `shift`, `tap`, `?` |
+| `glyph` | A handwritten stroke was read | a character, or `space`, `back`, `shift`, `tap`, `?` |
+| `learned` | Answer to `learn` | `name`, `ok` |
 | `ink` | The drawing changed | `strokes` (count) |
 | `strokes` | The drawing, in answer to `fetch` | `w`, `h`, strokes as `x,y,…` |
 | `status` | Battery, at start and every minute | `battery`, `charging` |
@@ -433,15 +435,21 @@ writing panel has Send, so nothing needed them.
   rotation invariance would merge strokes that differ only in direction:
   space, backspace and "i" are the same line.
 - Letters go in the left two thirds of the box, digits in the right third.
-  Strokes for space (→), backspace (←), return (↙, sends) and shift (↑: once
-  for one capital, twice for caps lock). A tap is a full stop.
+  Strokes for space (→), backspace (←) and shift (↑: once for one capital,
+  twice for caps lock). A tap is a full stop. There is deliberately no
+  stroke for "send": a misread stroke must not be able to send a
+  half-written prompt, so sending is always the Send key.
+- **Fix** is correction and training in one. After a stroke is misread, or
+  not read, tap Fix and then the character it should have been: the host
+  puts the text right and the tablet stores that stroke as another template
+  for the character, in `/home/root/rm1cc/graffiti-user.txt` (same format as
+  the built-in file), loaded at every start.
 - **Help** shows every stroke in place of the transcript, drawn from the
   recogniser's own templates, with a square where each stroke starts.
 - **Sym** swaps the box for a page of 32 symbol keys. This replaces the
   planned punctuation strokes: simpler, and reliable for code symbols.
-- The templates are in `tablet/assets/graffiti.txt`, one line per stroke, a
-  few points each, joined by a smooth curve. Changing a shape means editing
-  a line and rebuilding. Training from the tablet is not built.
+- The built-in templates are in `tablet/assets/graffiti.txt`, one line per
+  stroke, a few points each, joined by a smooth curve.
 - The stroke is inked as you write and rubbed out when it is read. The
   character goes to the host, which owns the text and redraws the input
   rows (a few milliseconds over USB, then one ~150 ms refresh).
@@ -626,15 +634,14 @@ What that cannot show, and needs a person:
 
 - **Recognition of real handwriting.** The simulated pen draws the
   templates themselves. Shaky versions of them pass in unit tests, but
-  whether your strokes match my shapes is untested. Expect to adjust
-  templates.
+  whether your strokes match my shapes is untested. The Fix key is there
+  for exactly this: each correction teaches it your version.
 - **How ink feels**: latency and whether fast strokes keep up.
 - **Palm and finger behaviour** around the keys and the writing box.
 - **Ghosting** after long use with the panels opening and closing.
 
 Not built: sleep while the renderer runs (§9), images in the transcript,
-handwritten "Other" answers and deny notes, template training on the
-tablet, prompt history.
+handwritten "Other" answers and deny notes, prompt history.
 
 Phase 2 ideas: images in the transcript, Wi-Fi (already works by pointing
 `RM1CC_HOST` at another ssh alias, untested), on-device launch.
@@ -655,7 +662,7 @@ Phase 2 ideas: images in the transcript, Wi-Fi (already works by pointing
 | Root filesystem | 12 MB free | Nothing of ours goes on `/` |
 | Subscription auth through the SDK | Works through Claude Code's own login but the docs don't describe this case | M2 settles it early; daemon fails closed rather than falling back to an API key |
 | Plan usage limits | A long agentic session draws on the same Ultra limits as your other Claude Code use | Show usage/limit errors on the status bar |
-| Handwriting accuracy | Graffiti has a learning curve, and the shapes here are mine, untested against a real hand | The Help card; templates are one editable line each; the symbol page covers code symbols; drawing sidesteps recognition by sending an image |
+| Handwriting accuracy | Graffiti has a learning curve, and the shapes here are mine, untested against a real hand | The Help card; the Fix key teaches it your strokes; the symbol page covers code symbols; drawing sidesteps recognition by sending an image |
 | First touch after start misplaced | The kernel reports a touch axis only when it changes, so a touch repeating an old coordinate arrived without it. Found in testing | The renderer reads the current pen and touch positions when it starts |
 | Characters the font lacks | Claude writes maths with characters JetBrains Mono does not have (ẋ, subscript letters) | The tablet reports its font's coverage; the host rewrites what is missing (letter + combining mark, `_i`, `^n`) |
 | USB link on the Mac | Today the USB network interface did not appear because the Mac was locked when the tablet was plugged in; macOS ignored the new interface | A small helper re-enumerates the USB device (no sudo); the daemon detects the missing interface and says what to do |
@@ -685,7 +692,8 @@ On the tablet:
 
 - `/home/root/rm1cc/` holds our files and nothing else: `rm1cc` (the
   renderer), `launch`, the test tools `probe`, `testcard` and `inject`, and
-  `dropbear.orig`.
+  `dropbear.orig`. Strokes taught with Fix go in `graffiti-user.txt` there
+  (none yet: the one made while testing was removed).
 
 Nothing is installed on the tablet's system and nothing of ours starts at
 boot. Testing with `inject` wrote simulated events to the input devices

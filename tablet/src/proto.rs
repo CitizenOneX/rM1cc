@@ -105,6 +105,9 @@ pub enum HostMsg {
     /// Act on the drawing held by the tablet. `fetch` is answered with
     /// `strokes`; `undo` and `clear` with `ink`.
     Ink { op: InkOp },
+    /// The last handwritten stroke was meant to be `name`: remember it as
+    /// another way of drawing that. Answered with `learned`.
+    Learn { name: String },
     Bye {
         #[serde(default)]
         reason: String,
@@ -182,8 +185,10 @@ pub enum TabletMsg<'a> {
     /// A soft key was tapped (finger or pen); `key` is its id.
     Tap { key: &'a str },
     /// A handwritten stroke was read: a character, or "space", "back",
-    /// "enter", "shift", "tap", or "?" when it matched nothing.
+    /// "shift", "tap", or "?" when it matched nothing.
     Glyph { name: &'a str },
+    /// Answer to `learn`: whether the stroke was stored.
+    Learned { name: &'a str, ok: bool },
     /// The drawing changed; it now has this many strokes.
     Ink { strokes: usize },
     /// The drawing, in answer to `fetch`: the writing area's size and each

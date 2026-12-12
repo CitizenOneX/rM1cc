@@ -26,7 +26,7 @@ pub enum Zone {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Glyph {
-    /// A template's name: a character, or "space", "back", "enter", "shift".
+    /// A template's name: a character, or "space", "back", "shift".
     Named(&'static str),
     Tap,
     Unknown,
@@ -141,6 +141,14 @@ impl Recogniser {
     }
 
     pub fn parse(text: &'static str) -> Result<Self, String> {
+        let mut r = Recogniser { templates: Vec::new() };
+        r.add(text)?;
+        Ok(r)
+    }
+
+    /// Add the templates in `text` (same format as the built-in file).
+    /// Nothing is added if any line is bad.
+    pub fn add(&mut self, text: &'static str) -> Result<usize, String> {
         let mut templates = Vec::new();
         for (n, line) in text.lines().enumerate() {
             let line = line.trim();
@@ -170,7 +178,34 @@ impl Recogniser {
             let path = smooth(&points);
             templates.push(Template { name, letters, digits, vector: vectorise(&path), path });
         }
-        Ok(Recogniser { templates })
+        let added = templates.len();
+        self.templates.extend(templates);
+        Ok(added)
+    }
+
+    /// A stroke as drawn, written as a template line for `name`: scaled
+    /// into a unit box (keeping its proportions) and thinned to N points.
+    pub fn template_line(name: &str, zone: Zone, stroke: &[Point]) -> Option<String> {
+        if stroke.len() < 2 || name.is_empty() || name.contains(char::is_whitespace) {
+            return None;
+        }
+        let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        for p in stroke {
+            x0 = x0.min(p.0);
+            y0 = y0.min(p.1);
+            x1 = x1.max(p.0);
+            y1 = y1.max(p.1);
+        }
+        let size = (x1 - x0).max(y1 - y0);
+        if size < TAP_SIZE {
+            return None;
+        }
+        let set = if zone == Zone::Letters { "L" } else { "D" };
+        let mut line = format!("{name} {set}");
+        for p in resample(stroke) {
+            line.push_str(&format!(" {:.3},{:.3}", (p.0 - x0) / size, (p.1 - y0) / size));
+        }
+        Some(line)
     }
 
     /// Best matches for a stroke in a zone, best first: (name, score).
@@ -300,6 +335,26 @@ mod tests {
     }
 
     #[test]
+    fn a_taught_stroke_is_recognised_afterwards() {
+        let mut r = Recogniser::builtin();
+        // Somebody's "k": down the stem, back up half way, out and in.
+        let mine: Vec<Point> = [(0.0, 0.0), (0.0, 1.0), (0.0, 0.5), (0.6, 0.1), (0.0, 0.5), (0.6, 1.0)]
+            .windows(2)
+            .flat_map(|w| (0..20).map(move |i| (100.0 + 150.0 * (w[0].0 + (w[1].0 - w[0].0) * i as f32 / 20.0), 100.0 + 150.0 * (w[0].1 + (w[1].1 - w[0].1) * i as f32 / 20.0))))
+            .collect();
+        assert_ne!(r.recognise(&mine, Zone::Letters), Glyph::Named("k"));
+        let line = Recogniser::template_line("k", Zone::Letters, &mine).unwrap();
+        assert!(line.starts_with("k L "));
+        assert_eq!(r.add(Box::leak(line.into_boxed_str())), Ok(1));
+        assert_eq!(r.recognise(&mine, Zone::Letters), Glyph::Named("k"));
+        // The same shape drawn elsewhere, larger.
+        let again: Vec<Point> = mine.iter().map(|p| (500.0 + 1.7 * p.0, 20.0 + 1.7 * p.1)).collect();
+        assert_eq!(r.recognise(&again, Zone::Letters), Glyph::Named("k"));
+        assert!(r.add("z Q 0,0 1,1").is_err());
+        assert_eq!(Recogniser::template_line("k", Zone::Letters, &[(1.0, 1.0), (2.0, 2.0)]), None);
+    }
+
+    #[test]
     fn direction_matters_and_taps_are_taps() {
         let r = Recogniser::builtin();
         let line = |a: Point, b: Point| (0..=20).map(|i| (a.0 + (b.0 - a.0) * i as f32 / 20.0, a.1 + (b.1 - a.1) * i as f32 / 20.0)).collect::<Vec<_>>();
@@ -308,7 +363,9 @@ mod tests {
         assert_eq!(r.recognise(&line((200.0, 100.0), (205.0, 300.0)), Zone::Letters), Glyph::Named("i"));
         assert_eq!(r.recognise(&line((200.0, 300.0), (195.0, 100.0)), Zone::Letters), Glyph::Named("shift"));
         assert_eq!(r.recognise(&line((200.0, 100.0), (205.0, 300.0)), Zone::Digits), Glyph::Named("1"));
-        assert_eq!(r.recognise(&line((300.0, 100.0), (120.0, 290.0)), Zone::Digits), Glyph::Named("enter"));
+        // There is deliberately no stroke for "send": a misread stroke must
+        // not be able to send a half-written prompt.
+        assert!(r.templates.iter().all(|t| t.name != "enter"));
         assert_eq!(r.recognise(&[(50.0, 50.0), (52.0, 51.0), (51.0, 53.0)], Zone::Letters), Glyph::Tap);
     }
 }

@@ -48,15 +48,20 @@ Keys act when you lift off. Hold one for over a second and a half to cancel.
   the right of the dashed line. **Help** shows every stroke; the square is
   where it starts.
 - Stroke right for a space, left for backspace, up for shift (twice for caps
-  lock), down-left to send. A tap is a full stop.
+  lock). A tap is a full stop. Sending is always the **Send** key, so a
+  misread stroke can never send a half-written prompt.
+- **Fix**: when a stroke is misread or not read, tap Fix and then the
+  character you meant. The text is corrected and the tablet remembers your
+  way of drawing it.
 - **Sym** gives a page of symbol keys.
 - **Draw** gives a bigger box for a sketch. **Send** shows it to Claude along
   with anything you wrote.
 - Only the pen writes in the box, so you can rest your hand.
 
-The stroke shapes are in `tablet/assets/graffiti.txt`, one line each. If a
-letter keeps being misread, change its line (or add a second line for the
-way you draw it), then rebuild and deploy.
+The built-in stroke shapes are in `tablet/assets/graffiti.txt`, one line
+each. What you teach with Fix is kept on the tablet in
+`/home/root/rm1cc/graffiti-user.txt` in the same format; delete a line (or
+the file) there to forget it.
 
 ## In the terminal
 

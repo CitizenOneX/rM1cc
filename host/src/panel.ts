@@ -66,11 +66,8 @@ export function wrap(text: string, width: number): string[] {
 export type Shift = 0 | 1 | 2;
 export type Draft = { text: string; shift: Shift };
 
-/**
- * Apply one recognised stroke (see the tablet's `glyph` message) to the
- * draft. `submit` is set when the stroke means "send".
- */
-export function applyGlyph(d: Draft, name: string): Draft & { submit?: boolean } {
+/** Apply one recognised stroke (see the tablet's `glyph` message) to the draft. */
+export function applyGlyph(d: Draft, name: string): Draft {
   switch (name) {
     case "?":
       return d;
@@ -78,8 +75,6 @@ export function applyGlyph(d: Draft, name: string): Draft & { submit?: boolean }
       return { ...d, text: `${d.text} ` };
     case "back":
       return { ...d, text: [...d.text].slice(0, -1).join("") };
-    case "enter":
-      return { ...d, submit: true };
     case "shift":
       return { ...d, shift: ((d.shift + 1) % 3) as Shift };
     case "tap":
@@ -102,26 +97,33 @@ export function inputLines(text: string, cols: number, rows = INPUT_ROWS): strin
   return out;
 }
 
-export type WriterMode = "abc" | "sym" | "draw";
+/** "fix": choosing what the last stroke should have been. */
+export type WriterMode = "abc" | "sym" | "draw" | "fix";
+const FIX_KEYS = ["abcdefghijkl", "mnopqrstuvwx", "yz0123456789"].map((row) => [...row]);
 export type WriterState = {
   mode: WriterMode;
   draft: Draft;
   strokes: number;
   /** Show the stroke reference card in place of the transcript. */
   help?: boolean;
+  /** A short message in the header, until the next stroke. */
+  note?: string;
 };
 
 function writerHeader(cols: number, w: WriterState): Line {
   if (w.mode === "draw") return [{ s: w.strokes > 0 ? `Drawing (${w.strokes} strokes). Send shows it to Claude.` : "Draw here. Send shows it to Claude.", b: true }];
+  if (w.mode === "fix") return [{ s: "Which character was that stroke?", b: true }];
   const cells = Array<string>(cols).fill(" ");
   const put = (col: number, s: string) => [...s].forEach((c, i) => col + i < cols && (cells[col + i] = c));
+  const digitsCol = Math.floor((cols * 2) / 3) + 1;
   if (w.mode === "abc") {
     put(0, "letters");
-    put(Math.floor((cols * 2) / 3) + 1, "digits");
+    put(digitsCol, "digits");
   } else {
     put(0, "symbols");
   }
-  if (w.strokes > 0) put(Math.floor(cols / 4), "+ drawing");
+  const middle = w.note ?? (w.strokes > 0 ? "+ drawing" : "");
+  put(9, [...middle].slice(0, digitsCol - 10).join(""));
   const caps = ["abc", "Abc", "ABC"][w.draft.shift]!;
   put(cols - caps.length, caps);
   return [{ s: cells.join(""), b: true }];
@@ -146,8 +148,10 @@ export function layoutWriter(cols: number, rows: number, w: WriterState): PanelL
   const names: [string, string][] =
     w.mode === "draw"
       ? [["close", "Close"], ["abc", "abc"], ["undo", "Undo"], ["clear", "Clear"], ["send", "Send"]]
-      : [["close", "Close"], w.mode === "abc" ? ["sym", "Sym"] : ["abc", "abc"], ["draw", "Draw"], ["help", "Help"], ["back", "Bksp"], ["space", "Space"], ["send", "Send"]];
-  const kw = Math.floor(cols / (w.mode === "draw" ? 6 : 7));
+      : w.mode === "abc"
+        ? [["close", "Close"], ["sym", "Sym"], ["draw", "Draw"], ["help", "Help"], ["fix", "Fix"], ["back", "Bksp"], ["space", "Space"], ["send", "Send"]]
+        : [["close", "Close"], ["abc", "abc"], ["draw", "Draw"], ["back", "Bksp"], ["space", "Space"], ["send", "Send"]];
+  const kw = Math.floor(cols / (w.mode === "abc" ? 8 : 6));
   const keys: SoftKey[] = names.map(([id, label], i) => ({
     id: `w:${id}`,
     label,
@@ -157,10 +161,12 @@ export function layoutWriter(cols: number, rows: number, w: WriterState): PanelL
     w: i === names.length - 1 ? cols - i * kw : kw,
     h: SOFT_ROWS,
   }));
-  if (w.mode === "sym") {
-    const sw = Math.floor(cols / SYMBOLS[0]!.length);
-    SYMBOLS.forEach((line, r) =>
-      line.forEach((ch, c) => keys.push({ id: `s:${ch}`, label: ch, col: c * sw, row: boxTop + r * 2, w: sw, h: 2 })),
+  if (w.mode === "sym" || w.mode === "fix") {
+    const grid = w.mode === "sym" ? SYMBOLS : FIX_KEYS;
+    const prefix = w.mode === "sym" ? "s" : "f";
+    const sw = Math.floor(cols / grid[0]!.length);
+    grid.forEach((line, r) =>
+      line.forEach((ch, c) => keys.push({ id: `${prefix}:${ch}`, label: ch, col: c * sw, row: boxTop + r * 2, w: sw, h: 2 })),
     );
     return { top_row: top, blocks, keys, headerRow, inputRow };
   }
@@ -239,6 +245,8 @@ export class Panel {
   #strokes = 0;
   #awaitingStrokes = false;
   #covered = 0;
+  /** The last handwritten stroke: what it was read as, and the draft before it. */
+  #last: { before: Draft } | null = null;
   #h: PanelHandlers;
 
   constructor(tablet: Tablet, handlers: PanelHandlers) {
@@ -257,7 +265,8 @@ export class Panel {
         this.#send();
       } else if (m.t === "tap") this.#tap(m.key);
       else if (m.t === "key" && m.key === "home") this.toggleWriter();
-      else if (m.t === "glyph") this.#glyph(m.name);
+      else if (m.t === "glyph") this.#glyph(m.name, true);
+      else if (m.t === "learned" && !m.ok) this.#note("could not learn that");
       else if (m.t === "ink") {
         this.#strokes = m.strokes;
         if (this.#writer) {
@@ -333,6 +342,19 @@ export class Panel {
       w.draft.text += key.slice(2);
       return this.#sendRows(false);
     }
+    if (key.startsWith("f:") && this.#last) {
+      // The last stroke should have been this character: put the text
+      // right, and have the tablet remember the stroke.
+      const ch = key.slice(2);
+      const fixed = applyGlyph(this.#last.before, ch);
+      w.draft.text = fixed.text;
+      w.draft.shift = fixed.shift;
+      this.#last = null;
+      this.#tablet.send({ t: "learn", name: ch });
+      w.mode = "abc";
+      w.note = `learned ${ch}`;
+      return this.#send();
+    }
     switch (key) {
       case "w:close":
         return this.toggleWriter();
@@ -345,6 +367,11 @@ export class Panel {
       case "w:help":
         w.help = !w.help;
         return this.#send();
+      case "w:fix":
+        if (!this.#last) return this.#note("write a stroke first");
+        w.mode = "fix";
+        w.help = false;
+        return this.#send();
       case "w:back":
       case "w:space":
         return this.#glyph(key.slice(2));
@@ -356,15 +383,25 @@ export class Panel {
     }
   }
 
-  #glyph(name: string): void {
+  /** `stroke`: it was handwritten (and so can be corrected with Fix), not a key. */
+  #glyph(name: string, stroke = false): void {
     const w = this.#writer;
     if (!w || this.#open) return;
-    const shiftBefore = w.draft.shift;
+    if (stroke) this.#last = { before: { ...w.draft } };
+    const header = w.draft.shift;
+    const hadNote = w.note !== undefined;
     const next = applyGlyph(w.draft, name);
     w.draft.text = next.text;
     w.draft.shift = next.shift;
-    if (next.submit) return this.#submit();
-    this.#sendRows(shiftBefore !== next.shift);
+    w.note = name === "?" ? "not read: retry or Fix" : undefined;
+    this.#sendRows(header !== next.shift || hadNote || w.note !== undefined);
+  }
+
+  #note(text: string): void {
+    const w = this.#writer;
+    if (!w) return;
+    w.note = text;
+    this.#sendRows(true);
   }
 
   #submit(): void {
@@ -381,6 +418,7 @@ export class Panel {
     this.#draft = { text: "", shift: 0 };
     this.#strokes = 0;
     this.#writer = null;
+    this.#last = null;
     if (strokes) this.#tablet.send({ t: "ink", op: "clear" });
     this.#send();
     this.#h.onSubmit(text, strokes);

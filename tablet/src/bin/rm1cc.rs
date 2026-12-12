@@ -60,6 +60,9 @@ fn waiter_thread(waiter: Waiter, rx: mpsc::Receiver<Pending>) {
     }
 }
 
+/// Where taught strokes are kept on the tablet.
+const USER_TEMPLATES: &str = "/home/root/rm1cc/graffiti-user.txt";
+
 /// Ink updates are sent to the panel at most this often while the pen moves.
 const INK_FLUSH: Duration = Duration::from_millis(16);
 
@@ -360,7 +363,19 @@ fn run(cell_w: i32) -> io::Result<&'static str> {
     let waiter = fb.waiter()?;
     std::thread::spawn(move || waiter_thread(waiter, pending_rx));
 
-    let recogniser = Recogniser::builtin();
+    let mut recogniser = Recogniser::builtin();
+    // Strokes the user has taught it (the Fix key), kept across runs.
+    match std::fs::read_to_string(USER_TEMPLATES) {
+        Ok(text) => {
+            if let Err(e) = recogniser.add(Box::leak(text.into_boxed_str())) {
+                send(&TabletMsg::Log { msg: format!("{USER_TEMPLATES} ignored: {e}") });
+            }
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => send(&TabletMsg::Log { msg: format!("{USER_TEMPLATES}: {e}") }),
+    }
+    // The last stroke that was read, in case the host says what it should have been.
+    let mut last_stroke: Option<(Vec<(f32, f32)>, Zone)> = None;
     let mut panel: Option<Panel> = None;
     // Index of the key being pressed, and when the press began.
     let mut pressed: Option<(usize, Instant)> = None;
@@ -478,6 +493,23 @@ fn run(cell_w: i32) -> io::Result<&'static str> {
                     }
                 }
             }
+            Event::Host(HostMsg::Learn { name }) => {
+                let line = last_stroke.take().and_then(|(points, zone)| Recogniser::template_line(&name, zone, &points));
+                let ok = line.is_some_and(|line| {
+                    use std::io::Write;
+                    let stored = std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(USER_TEMPLATES)
+                        .and_then(|mut f| writeln!(f, "{line}"));
+                    if let Err(e) = &stored {
+                        send(&TabletMsg::Log { msg: format!("could not save to {USER_TEMPLATES}: {e}") });
+                    }
+                    // Usable at once even if it could not be saved.
+                    recogniser.add(Box::leak(line.into_boxed_str())).is_ok()
+                });
+                send(&TabletMsg::Learned { name: &name, ok });
+            }
             Event::Host(HostMsg::Ink { op }) => {
                 let area = panel.as_ref().and_then(|p| p.ink).filter(|a| a.mode == InkMode::Draw);
                 match op {
@@ -559,6 +591,7 @@ fn run(cell_w: i32) -> io::Result<&'static str> {
                         Glyph::Unknown => "?",
                     };
                     send(&TabletMsg::Glyph { name });
+                    last_stroke = Some((as_f32, zone));
                     // Rub the stroke out: just the part of the box it crossed.
                     let clip = ink::ink_inner(&g, &area);
                     let mut scratch = rm1cc::fb::NullSurface;
