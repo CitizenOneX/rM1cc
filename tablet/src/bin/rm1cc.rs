@@ -164,7 +164,11 @@ fn run(cell_w: i32) -> io::Result<&'static str> {
                 send_hello(&text);
             }
             Event::Host(HostMsg::Page { id, status_left, status_right, blocks, wf, full }) => {
-                let antialias = full || wf == PageWaveform::Gc16;
+                // Anti-aliased greys only when the page waveform can show
+                // them. A cleanup flash on a DU/A2 session must stay pure
+                // black and white: A2 cannot clear grey pixels, and the page
+                // turn after a grey cleanup left them behind as ghosts.
+                let antialias = wf == PageWaveform::Gc16;
                 let start = Instant::now();
                 page::draw_status(&mut fb, &mut text, &status_left, &status_right, antialias);
                 page::draw_blocks(&mut fb, &mut text, &blocks, antialias);

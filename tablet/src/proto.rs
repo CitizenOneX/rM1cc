@@ -66,7 +66,8 @@ pub enum HostMsg {
         blocks: Vec<Block>,
         #[serde(default)]
         wf: PageWaveform,
-        /// Flash the whole screen with GC16 to clear ghosting.
+        /// Flash the whole screen with GC16 to clear ghosting. The text is
+        /// still drawn for `wf` (1-bit for DU/A2).
         #[serde(default)]
         full: bool,
     },

@@ -9,8 +9,10 @@ pub const MIN_CELL_W: i32 = 10;
 pub const MAX_CELL_W: i32 = 60;
 pub const DEFAULT_CELL_W: i32 = 28;
 
-static REGULAR: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf");
-static BOLD: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono-Bold.ttf");
+// One step heavier than Regular/Bold: 1-bit glyphs on e-ink lose the grey
+// fringe that anti-aliasing adds, and read thin at the lighter weights.
+static REGULAR: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono-Medium.ttf");
+static BOLD: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono-ExtraBold.ttf");
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub struct Style {

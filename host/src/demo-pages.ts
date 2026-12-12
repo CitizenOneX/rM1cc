@@ -23,7 +23,7 @@ const flag = (name: string) => {
   const i = args.indexOf(name);
   return i >= 0 ? args.splice(i, 2)[1] : undefined;
 };
-let wf = (flag("--wf") ?? "du") as PageWaveform;
+let wf = (flag("--wf") ?? "a2") as PageWaveform;
 const textOnly = args.includes("--text") && args.splice(args.indexOf("--text"), 1).length > 0;
 const file = args[0] ?? fileURLToPath(new URL("../demo/transcript.md", import.meta.url));
 
@@ -63,7 +63,7 @@ tablet.on("close", (why) => {
 process.on("SIGINT", () => tablet.close());
 
 let pages: Row[][] = [];
-const WAVEFORMS: PageWaveform[] = ["du", "a2", "gc16"];
+const WAVEFORMS: PageWaveform[] = ["a2", "du", "gc16"];
 /** Flash the whole screen every this many page turns to clear ghosting. */
 const FULL_EVERY = 6;
 let current = 0;
