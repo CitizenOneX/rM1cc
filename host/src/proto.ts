@@ -65,6 +65,8 @@ export type TabletMsg =
       rows: number;
       /** The tablet's OS release (IMG_VERSION), or "" if unknown. */
       os?: string;
+      /** Characters the font has: start0, end0, start1, end1, ... (inclusive). */
+      glyphs?: number[];
     }
   /** Sent at start and every minute. */
   | { t: "status"; battery: number; charging: boolean }

@@ -25,6 +25,7 @@ import { ApiKeyCredentialError, Session } from "./session.ts";
 import type { PermissionRequest } from "./session.ts";
 import { Panel, SOFT_ROWS } from "./panel.ts";
 import type { Choice, Prompt } from "./panel.ts";
+import { Coverage } from "./glyphs.ts";
 import { strokesToPng } from "./png.ts";
 import { Tablet } from "./tablet.ts";
 import { Transcript } from "./transcript.ts";
@@ -52,11 +53,20 @@ const say = (line: string) => {
 
 function summarise(toolName: string, input: Record<string, unknown>): string {
   const s = (v: unknown) => (typeof v === "string" ? v : JSON.stringify(v));
+  /** The first few lines of a piece of text, each marked with `sign`. */
+  const excerpt = (v: unknown, sign: string, max = 3) => {
+    const lines = s(v ?? "").split("\n");
+    const shown = lines.slice(0, max).map((l) => `${sign} ${l}`);
+    if (lines.length > max) shown.push(`${sign} … (${lines.length - max} more lines)`);
+    return shown.join("\n");
+  };
   switch (toolName) {
     case "Bash":
       return `$ ${s(input.command)}${input.description ? `\n  (${s(input.description)})` : ""}`;
-    case "Write":
     case "Edit":
+      return `${s(input.file_path)}\n${excerpt(input.old_string, "-")}\n${excerpt(input.new_string, "+")}`;
+    case "Write":
+      return `${s(input.file_path)}\n${excerpt(input.content, "+", 5)}`;
     case "Read":
       return s(input.file_path);
     case "WebFetch":
@@ -220,6 +230,7 @@ function startTablet(): void {
       if (m.os && !TESTED_OS.includes(m.os)) {
         say(`[tablet] WARNING: the tablet runs OS ${m.os}; this has only been tested on ${TESTED_OS.join(", ")}. If the screen misbehaves, hold Left+Right for 2 s to leave.`);
       }
+      if (m.glyphs) transcript.setCoverage(new Coverage(m.glyphs));
       transcript.setWidth(m.cols);
     } else if (m.t === "status") {
       // Shown only when it matters: the bar is short.

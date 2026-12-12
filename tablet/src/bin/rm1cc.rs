@@ -335,6 +335,7 @@ fn send_hello(text: &TextRenderer) {
         cols: g.cols,
         rows: g.rows,
         os: &os,
+        glyphs: &text.coverage(),
     });
 }
 

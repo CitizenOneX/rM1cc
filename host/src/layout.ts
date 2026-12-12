@@ -3,6 +3,7 @@
 // The tablet draws exactly what it is told and never reflows, so wrapping
 // and pagination happen here. Each code point is one cell.
 
+import { cells, clusters } from "./glyphs.ts";
 import { marked } from "marked";
 import type { Token, Tokens } from "marked";
 import type { Block, Line, Run } from "./proto.ts";
@@ -11,7 +12,7 @@ type Style = { b?: boolean; inv?: boolean; u?: boolean };
 /** A word or a single space, in one style. */
 type Atom = { s: string; style: Style };
 
-const cells = (s: string) => [...s].length;
+
 
 function unescape(s: string): string {
   return s
@@ -115,7 +116,7 @@ function wrap(atoms: Atom[], width: number, first: Run[], rest: Run[]): Line[] {
       }
       continue;
     }
-    let word = [...atom.s];
+    let word = clusters(atom.s);
     if (used + word.length > width && !empty) newline();
     // A word longer than a whole line is split hard.
     while (used + word.length > width) {
@@ -149,7 +150,7 @@ function codeRows(code: Tokens.Code, width: number, indent: Run[]): Row[] {
   const label = code.lang ? ` ${code.lang} ` : "";
   rows.push({ line: [...indent, text("┌─" + label + "─".repeat(Math.max(0, inner - cells(label))))] });
   for (const raw of plain(code.text).split("\n")) {
-    const chars = [...raw];
+    const chars = clusters(raw);
     // Long code lines continue on the next row with a marker, never reflowed.
     for (let i = 0; i === 0 || i < chars.length; i += inner - 1) {
       const piece = chars.slice(i, i + inner - 1).join("");
@@ -280,7 +281,7 @@ export function transcriptRows(items: Item[], width: number): Row[] {
       for (const line of wrap(atomsOf(item.markdown, { b: true }), width, first, [text("  ")])) rows.push({ line });
     } else if (item.role === "note") {
       // Notes (tool calls and the like) are one line, cut to fit.
-      const chars = [...plain(item.markdown.replaceAll("\n", " "))];
+      const chars = clusters(plain(item.markdown.replaceAll("\n", " ")));
       const body = chars.length > width - 2 ? chars.slice(0, width - 3).join("") + "…" : chars.join("");
       rows.push({ line: [text("▸ "), text(body, { u: true })] });
     } else {

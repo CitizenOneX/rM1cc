@@ -14,6 +14,11 @@ pub const DEFAULT_CELL_W: i32 = 28;
 static REGULAR: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono-Medium.ttf");
 static BOLD: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono-ExtraBold.ttf");
 
+/// Combining marks: must match `isMark` in host/src/glyphs.ts.
+pub fn is_mark(ch: char) -> bool {
+    matches!(ch as u32, 0x300..=0x36f | 0x1ab0..=0x1aff | 0x1dc0..=0x1dff | 0x20d0..=0x20ff | 0xfe20..=0xfe2f)
+}
+
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub struct Style {
     pub bold: bool,
@@ -63,6 +68,21 @@ impl TextRenderer {
         self.cell_h
     }
 
+    /// The characters the font has, as inclusive ranges: start0, end0,
+    /// start1, end1, ... in ascending order.
+    pub fn coverage(&self) -> Vec<u32> {
+        let mut cps: Vec<u32> = self.regular.chars().keys().map(|c| *c as u32).collect();
+        cps.sort_unstable();
+        let mut out: Vec<u32> = Vec::new();
+        for cp in cps {
+            match out.last_mut() {
+                Some(end) if *end + 1 == cp => *end = cp,
+                _ => out.extend([cp, cp]),
+            }
+        }
+        out
+    }
+
     /// Box-drawing characters are drawn as lines that span the whole cell,
     /// so borders join exactly at every size. Returns false for other
     /// characters.
@@ -99,7 +119,11 @@ impl TextRenderer {
         let mut col = 0;
         for ch in text.chars() {
             let cx = x + col * cell_w;
-            if style.inverse {
+            // A combining mark is drawn over the cell before it. The
+            // font places it to the left of the pen position, so drawing
+            // at this cell's origin without moving on does exactly that.
+            let mark = is_mark(ch) && col > 0;
+            if style.inverse && !mark {
                 s.fill(Rect::new(cx, y, cell_w, cell_h), bg);
             }
             if ch != ' ' && !self.draw_box_char(s, ch, cx, y, fg) {
@@ -127,6 +151,9 @@ impl TextRenderer {
                     }
                 }
             }
+            if mark {
+                continue;
+            }
             if style.underline {
                 let t = (cell_w / 9).max(2);
                 s.fill(Rect::new(cx, y + self.baseline + t + 1, cell_w, t), fg);
@@ -140,6 +167,18 @@ impl TextRenderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_combining_mark_shares_the_cell_before_it() {
+        let mut t = TextRenderer::new(28);
+        let mut s = crate::fb::MemSurface::new();
+        // q + combining dot above + x: two cells, not three.
+        assert_eq!(t.draw(&mut s, 100, 200, "q\u{307}x", Style::default(), false), 2);
+        let ranges = t.coverage();
+        assert!(ranges.len() % 2 == 0 && ranges.windows(2).all(|w| w[0] <= w[1]));
+        let has = |cp: u32| ranges.chunks(2).any(|r| r[0] <= cp && cp <= r[1]);
+        assert!(has('a' as u32) && has(0x307) && !has(0x1e8b));
+    }
     use crate::fb::MemSurface;
 
     #[test]
