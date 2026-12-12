@@ -19,7 +19,7 @@
 
 import * as readline from "node:readline";
 import { writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 import type { PermissionMode, PermissionResult } from "@anthropic-ai/claude-agent-sdk";
 import { ApiKeyCredentialError, Session } from "./session.ts";
 import type { PermissionRequest } from "./session.ts";
@@ -55,20 +55,30 @@ function summarise(toolName: string, input: Record<string, unknown>): string {
   const s = (v: unknown) => (typeof v === "string" ? v : JSON.stringify(v));
   /** The first few lines of a piece of text, each marked with `sign`. */
   const excerpt = (v: unknown, sign: string, max = 3) => {
-    const lines = s(v ?? "").split("\n");
+    const lines = s(v ?? "").replace(/\n+$/, "").split("\n");
     const shown = lines.slice(0, max).map((l) => `${sign} ${l}`);
     if (lines.length > max) shown.push(`${sign} … (${lines.length - max} more lines)`);
     return shown.join("\n");
+  };
+  /** Paths inside the working folder are shown relative to it. */
+  const path = (v: unknown) => {
+    const rel = relative(cwd, s(v));
+    return rel !== "" && !rel.startsWith("..") ? rel : s(v);
   };
   switch (toolName) {
     case "Bash":
       return `$ ${s(input.command)}${input.description ? `\n  (${s(input.description)})` : ""}`;
     case "Edit":
-      return `${s(input.file_path)}\n${excerpt(input.old_string, "-")}\n${excerpt(input.new_string, "+")}`;
+      return `${path(input.file_path)}\n${excerpt(input.old_string, "-")}\n${excerpt(input.new_string, "+")}`;
     case "Write":
-      return `${s(input.file_path)}\n${excerpt(input.content, "+", 5)}`;
+      return `${path(input.file_path)}\n${excerpt(input.content, "+", 5)}`;
     case "Read":
-      return s(input.file_path);
+      return path(input.file_path);
+    case "Glob":
+    case "Grep":
+      return s(input.pattern);
+    case "AskUserQuestion":
+      return ((input.questions ?? []) as { question: string }[]).map((q) => q.question).join(" / ");
     case "WebFetch":
       return s(input.url);
     default:
@@ -209,7 +219,7 @@ function startTablet(): void {
     onSoftKey: (key) => {
       if (key === "refresh") view?.redraw();
       else if (key === "mode") setMode(MODES[(MODES.indexOf(mode) + 1) % MODES.length]!);
-      else if (!panel?.dismiss() && busy) void session.interrupt();
+      else if (!panel?.dismiss() && busy) void interrupt();
     },
     onCovered: (rows) => view?.setCovered(rows),
     onSubmit: (text, strokes) => {
@@ -251,6 +261,12 @@ const setStatus = (text: string) => {
 };
 
 let busy = false;
+/** Set when the user asked for the running turn to stop, so its ending is not reported as an error. */
+let interrupting = false;
+function interrupt(): Promise<unknown> {
+  interrupting = busy;
+  return session.interrupt();
+}
 const session = new Session({
   cwd,
   continueLast: argv.includes("--continue"),
@@ -275,7 +291,9 @@ const session = new Session({
     onTurnEnd: (i) => {
       busy = false;
       transcript.endAssistant();
-      setStatus(i.ok ? "ready" : `stopped: ${i.detail}`);
+      const how = i.ok ? "ready" : interrupting ? "interrupted" : `stopped: ${i.detail}`;
+      interrupting = false;
+      setStatus(how);
       if (view) {
         // Let the last update land before reading the numbers.
         const v = view;
@@ -284,7 +302,7 @@ const session = new Session({
           say(`[tablet] ${st.updates} screen updates, avg ${st.avgTabletMs} ms on the tablet, ${st.avgRoundTripMs} ms round trip`);
         }, 1500);
       }
-      say(`[turn ${i.ok ? "done" : `ended: ${i.detail}`} in ${(i.durationMs / 1000).toFixed(1)}s]`);
+      say(`[turn ${i.ok ? "done" : how === "interrupted" ? "interrupted" : `ended: ${i.detail}`} in ${(i.durationMs / 1000).toFixed(1)}s]`);
     },
     requestPermission: async (req) => {
       setStatus(req.toolName === "AskUserQuestion" ? "waiting for your answer" : `waiting: allow ${req.toolName}?`);
@@ -311,7 +329,7 @@ rl.on("line", (line) => {
 function handleLine(text: string, images: Buffer[] = []): void {
   if (text === "" && images.length === 0) return;
   if (text === "/quit" || text === "/exit") return void session.close();
-  if (text === "/stop") return void session.interrupt();
+  if (text === "/stop") return void interrupt();
   if (text === "/tablet") return startTablet();
   if (text.startsWith("/mode ")) {
     return setMode(text.slice(6).trim() as PermissionMode);
@@ -330,7 +348,7 @@ rl.on("SIGINT", () => {
   if (!busy || now - lastSigint < 2000) return void session.close();
   lastSigint = now;
   say("[interrupting; Ctrl+C again to quit]");
-  void session.interrupt();
+  void interrupt();
 });
 rl.on("close", () => session.close());
 

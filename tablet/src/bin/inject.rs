@@ -4,13 +4,15 @@
 //!
 //!   inject touch X Y [HOLD_MS]
 //!   inject pen X,Y X,Y ... [--step-ms N]     one stroke through the points
+//!   inject key left|right|home [HOLD_MS]    a hardware button
+//!   inject chord HOLD_MS                     Left and Right held together
 //!   inject glyph NAME X Y SIZE               a handwriting template (e.g. a, 7,
 //!                                            space) drawn in a SIZE box at X,Y
 //!
 //! Nothing is installed or changed; the events are indistinguishable from
 //! real ones while this runs.
 
-use rm1cc::device::{PEN_PATH, PEN_RAW_X_MAX, PEN_RAW_Y_MAX, SCREEN_H, SCREEN_W, TOUCH_PATH, TOUCH_RAW_X_MAX, TOUCH_RAW_Y_MAX};
+use rm1cc::device::{KEYS_PATH, PEN_PATH, PEN_RAW_X_MAX, PEN_RAW_Y_MAX, SCREEN_H, SCREEN_W, TOUCH_PATH, TOUCH_RAW_X_MAX, TOUCH_RAW_Y_MAX};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::time::Duration;
@@ -66,6 +68,18 @@ fn pen(points: &[(i32, i32)], step_ms: u64) -> io::Result<()> {
     emit(&mut f, &[(EV_KEY, 320, 0), (EV_SYN, 0, 0)])
 }
 
+fn keys(codes: &[u16], hold_ms: u64) -> io::Result<()> {
+    let mut f = OpenOptions::new().write(true).open(KEYS_PATH)?;
+    for &c in codes {
+        emit(&mut f, &[(EV_KEY, c, 1), (EV_SYN, 0, 0)])?;
+    }
+    std::thread::sleep(Duration::from_millis(hold_ms));
+    for &c in codes {
+        emit(&mut f, &[(EV_KEY, c, 0), (EV_SYN, 0, 0)])?;
+    }
+    Ok(())
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let num = |s: &String| s.parse::<i32>().expect("a number");
@@ -85,6 +99,19 @@ fn main() {
             }
             pen(&points, step_ms)
         }
+        Some("key") if args.len() >= 2 => {
+            let code = match args[1].as_str() {
+                "left" => 105,
+                "right" => 106,
+                "home" => 102,
+                other => {
+                    eprintln!("inject: no key named {other}");
+                    std::process::exit(2);
+                }
+            };
+            keys(&[code], args.get(2).map_or(80, |s| num(s) as u64))
+        }
+        Some("chord") if args.len() == 2 => keys(&[105, 106], num(&args[1]) as u64),
         Some("glyph") if args.len() == 5 => {
             let (x, y, size) = (num(&args[2]) as f32, num(&args[3]) as f32, num(&args[4]) as f32);
             let r = rm1cc::graffiti::Recogniser::builtin();

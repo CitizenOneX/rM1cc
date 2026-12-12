@@ -266,7 +266,9 @@ function blockRows(tokens: Token[], width: number, indent: Run[]): Row[] {
 
 /** Lay Markdown out as rows `width` cells wide. */
 export function markdownRows(markdown: string, width: number): Row[] {
-  return blockRows(marked.lexer(markdown), width, []);
+  // `breaks`: a single newline is a line break, as in the terminal, so
+  // "one per line" output stays one per line.
+  return blockRows(marked.lexer(markdown, { gfm: true, breaks: true }), width, []);
 }
 
 /** One transcript entry. */
