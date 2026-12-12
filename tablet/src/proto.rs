@@ -1,0 +1,151 @@
+//! Wire protocol between the host daemon and the tablet.
+//!
+//! Frame: u32 LE payload length, u8 kind, u8 flags, u16 reserved, payload.
+//! Kind b'J' is a UTF-8 JSON message. Kind b'B' (binary blob) is reserved
+//! for images and ink and is skipped for now.
+
+use serde::{Deserialize, Serialize};
+use std::io::{self, Read, Write};
+
+pub const PROTO_VERSION: u32 = 1;
+pub const KIND_JSON: u8 = b'J';
+/// Largest frame accepted; anything bigger means the stream is corrupt.
+pub const MAX_FRAME: u32 = 16 * 1024 * 1024;
+
+/// A run of text in one style. Each character occupies one cell.
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+pub struct Run {
+    pub s: String,
+    /// Bold.
+    #[serde(default)]
+    pub b: bool,
+    /// Inverse: white on black.
+    #[serde(default)]
+    pub inv: bool,
+    /// Underline.
+    #[serde(default)]
+    pub u: bool,
+}
+
+/// A block on a page, positioned on the cell grid of the content area.
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[serde(tag = "k", rename_all = "snake_case")]
+pub enum Block {
+    /// Lines of text starting at (col, row); one inner list of runs per line.
+    Text { col: i32, row: i32, lines: Vec<Vec<Run>> },
+    /// A horizontal rule across the content width, centred in `row`.
+    Rule { row: i32 },
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PageWaveform {
+    /// 1-bit text, DU waveform: no flash, ~325 ms.
+    #[default]
+    Du,
+    /// 1-bit text, A2 waveform: ~150 ms.
+    A2,
+    /// Anti-aliased text, GC16 waveform: ~865 ms.
+    Gc16,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "t", rename_all = "snake_case")]
+pub enum HostMsg {
+    Hello { proto: u32 },
+    Page {
+        id: u32,
+        /// Left and right halves of the status bar.
+        #[serde(default)]
+        status_left: String,
+        #[serde(default)]
+        status_right: String,
+        blocks: Vec<Block>,
+        #[serde(default)]
+        wf: PageWaveform,
+        /// Flash the whole screen with GC16 to clear ghosting.
+        #[serde(default)]
+        full: bool,
+    },
+    Bye {
+        #[serde(default)]
+        reason: String,
+    },
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "t", rename_all = "snake_case")]
+pub enum TabletMsg<'a> {
+    Hello {
+        proto: u32,
+        version: &'a str,
+        screen_w: i32,
+        screen_h: i32,
+        cell_w: i32,
+        cell_h: i32,
+        cols: i32,
+        rows: i32,
+    },
+    /// A hardware button was pressed and released.
+    Key { key: &'a str },
+    /// A page was drawn; `ms` is request-to-refresh-complete.
+    Ack { id: u32, draw_ms: u32, refresh_ms: u32 },
+    Log { msg: String },
+    Bye { reason: &'a str },
+}
+
+pub fn write_json<W: Write, T: Serialize>(w: &mut W, msg: &T) -> io::Result<()> {
+    let payload = serde_json::to_vec(msg).map_err(io::Error::other)?;
+    let mut head = [0u8; 8];
+    head[..4].copy_from_slice(&(payload.len() as u32).to_le_bytes());
+    head[4] = KIND_JSON;
+    w.write_all(&head)?;
+    w.write_all(&payload)?;
+    w.flush()
+}
+
+/// Read one frame. Returns `Ok(None)` on a clean end of stream.
+pub fn read_frame<R: Read>(r: &mut R) -> io::Result<Option<(u8, Vec<u8>)>> {
+    let mut head = [0u8; 8];
+    match r.read_exact(&mut head) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(e) => return Err(e),
+    }
+    let len = u32::from_le_bytes([head[0], head[1], head[2], head[3]]);
+    if len > MAX_FRAME {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("frame of {len} bytes")));
+    }
+    let mut payload = vec![0u8; len as usize];
+    r.read_exact(&mut payload)?;
+    Ok(Some((head[4], payload)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frame_round_trip() {
+        let mut buf = Vec::new();
+        write_json(&mut buf, &TabletMsg::Key { key: "left" }).unwrap();
+        assert_eq!(&buf[..8], &[24, 0, 0, 0, b'J', 0, 0, 0]);
+        let (kind, payload) = read_frame(&mut &buf[..]).unwrap().unwrap();
+        assert_eq!(kind, KIND_JSON);
+        assert_eq!(payload, br#"{"t":"key","key":"left"}"#);
+        assert!(read_frame(&mut &buf[..0]).unwrap().is_none());
+    }
+
+    #[test]
+    fn parses_page() {
+        let json = r#"{"t":"page","id":3,"status_left":"a","blocks":[
+            {"k":"text","col":0,"row":1,"lines":[[{"s":"hi","b":true},{"s":" there"}]]},
+            {"k":"rule","row":2}],"wf":"gc16"}"#;
+        let HostMsg::Page { id, blocks, wf, full, status_right, .. } = serde_json::from_str(json).unwrap() else {
+            panic!("not a page")
+        };
+        assert_eq!((id, wf, full, status_right.as_str()), (3, PageWaveform::Gc16, false, ""));
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[1], Block::Rule { row: 2 });
+    }
+}

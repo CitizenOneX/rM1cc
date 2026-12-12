@@ -1,0 +1,76 @@
+// Wire protocol between the host and the tablet. Mirrors tablet/src/proto.rs.
+//
+// Frame: u32 LE payload length, u8 kind, u8 flags, u16 reserved, payload.
+// Kind 'J' is a UTF-8 JSON message.
+
+export const PROTO_VERSION = 1;
+const KIND_JSON = 0x4a;
+const MAX_FRAME = 16 * 1024 * 1024;
+
+/** A run of text in one style. Each code point occupies one cell. */
+export type Run = { s: string; b?: boolean; inv?: boolean; u?: boolean };
+export type Line = Run[];
+
+export type Block =
+  | { k: "text"; col: number; row: number; lines: Line[] }
+  | { k: "rule"; row: number };
+
+export type PageWaveform = "du" | "a2" | "gc16";
+
+export type HostMsg =
+  | { t: "hello"; proto: number }
+  | {
+      t: "page";
+      id: number;
+      status_left?: string;
+      status_right?: string;
+      blocks: Block[];
+      wf?: PageWaveform;
+      full?: boolean;
+    }
+  | { t: "bye"; reason?: string };
+
+export type TabletMsg =
+  | {
+      t: "hello";
+      proto: number;
+      version: string;
+      screen_w: number;
+      screen_h: number;
+      cell_w: number;
+      cell_h: number;
+      cols: number;
+      rows: number;
+    }
+  | { t: "key"; key: "left" | "right" | "home" }
+  | { t: "ack"; id: number; draw_ms: number; refresh_ms: number }
+  | { t: "log"; msg: string }
+  | { t: "bye"; reason: string };
+
+export function encodeFrame(msg: HostMsg): Buffer {
+  const payload = Buffer.from(JSON.stringify(msg), "utf8");
+  const head = Buffer.alloc(8);
+  head.writeUInt32LE(payload.length, 0);
+  head[4] = KIND_JSON;
+  return Buffer.concat([head, payload]);
+}
+
+/** Incremental frame parser: feed it chunks, get whole messages back. */
+export class FrameDecoder {
+  #buf: Buffer = Buffer.alloc(0);
+
+  push(chunk: Buffer): TabletMsg[] {
+    this.#buf = this.#buf.length === 0 ? chunk : Buffer.concat([this.#buf, chunk]);
+    const out: TabletMsg[] = [];
+    while (this.#buf.length >= 8) {
+      const len = this.#buf.readUInt32LE(0);
+      if (len > MAX_FRAME) throw new Error(`corrupt stream: frame of ${len} bytes`);
+      if (this.#buf.length < 8 + len) break;
+      const kind = this.#buf[4];
+      const payload = this.#buf.subarray(8, 8 + len);
+      this.#buf = this.#buf.subarray(8 + len);
+      if (kind === KIND_JSON) out.push(JSON.parse(payload.toString("utf8")) as TabletMsg);
+    }
+    return out;
+  }
+}
