@@ -1,20 +1,24 @@
 // A terminal front end for the session. With --tablet, the conversation is
-// also shown live on the reMarkable (prompts are still typed here, and
-// permission prompts are still answered here).
+// also shown live on the reMarkable. Prompts are still typed here;
+// permission prompts and questions can be answered here or by tapping the
+// tablet, whichever comes first.
 //
 //   node src/console.ts [--tablet] [working-directory]
 //
 // Type a prompt and press Enter. During a permission prompt, answer 1/2/3.
 // Commands: /mode <default|acceptEdits|plan>, /stop (interrupt), /quit or /exit.
 // Ctrl+C interrupts a running turn; when idle, or pressed twice, it quits.
-// On the tablet: Left/Right turn pages (the last page follows the reply),
-// Left+Right held for 2 s closes the tablet view.
+// On the tablet: Left/Right turn pages, Left+Right held for 2 s closes the
+// tablet view. Soft keys: Esc (dismiss a prompt, else interrupt), Mode
+// (cycle the permission mode), Refresh (clean redraw).
 
 import * as readline from "node:readline";
 import { resolve } from "node:path";
 import type { PermissionMode, PermissionResult } from "@anthropic-ai/claude-agent-sdk";
 import { ApiKeyCredentialError, Session } from "./session.ts";
 import type { PermissionRequest } from "./session.ts";
+import { Panel, SOFT_ROWS } from "./panel.ts";
+import type { Choice, Prompt } from "./panel.ts";
 import { Tablet } from "./tablet.ts";
 import { Transcript } from "./transcript.ts";
 import { View } from "./view.ts";
@@ -62,18 +66,75 @@ type Question = {
   options: { label: string; description?: string }[];
 };
 
+/**
+ * Ask on the Mac and (if there is one) on the tablet at once. Resolves with
+ * whichever answers first: a typed line, a tapped choice id, or null if the
+ * request was withdrawn or the prompt dismissed on the tablet.
+ */
+async function askBoth(
+  macPrompt: string,
+  tabletPrompt: Prompt,
+  signal: AbortSignal,
+): Promise<{ line: string } | { tap: string } | null> {
+  const mine = new AbortController();
+  const stop = () => mine.abort();
+  signal.addEventListener("abort", stop, { once: true });
+  const typed = ask(macPrompt).then((line) => ({ line }));
+  const tapped = panel
+    ? panel.choose(tabletPrompt, mine.signal).then((id) => (id === null ? null : { tap: id }))
+    : new Promise<null>((res) => mine.signal.addEventListener("abort", () => res(null), { once: true }));
+  const answer = await Promise.race([typed, tapped]);
+  signal.removeEventListener("abort", stop);
+  mine.abort(); // closes the tablet prompt if the Mac answered
+  if (answer === null || "tap" in answer) {
+    pendingAnswer = null;
+    const label = answer && tabletPrompt.choices.find((c) => c.id === answer.tap)?.label;
+    say(answer ? `(tablet: ${label})` : signal.aborted ? "(request withdrawn)" : "(dismissed on the tablet)");
+  }
+  return answer;
+}
+
 async function answerQuestions(req: PermissionRequest): Promise<PermissionResult> {
   const questions = (req.input.questions ?? []) as Question[];
   const answers: Record<string, string> = {};
   for (const q of questions) {
     say(`\n? ${q.question}`);
     q.options.forEach((o, i) => say(`  ${i + 1}. ${o.label}${o.description ? ` - ${o.description}` : ""}`));
-    const line = (await ask(q.multiSelect ? "numbers (comma separated) or text> " : "number or text> ")).trim();
-    const picks = line
-      .split(",")
-      .map((t) => q.options[Number.parseInt(t.trim(), 10) - 1]?.label)
-      .filter((l): l is string => l !== undefined);
-    answers[q.question] = picks.length > 0 ? picks.join(", ") : line;
+    const picked = new Set<number>();
+    for (;;) {
+      const choices: Choice[] = q.options.map((o, i) => ({
+        id: String(i),
+        label: `${q.multiSelect ? (picked.has(i) ? "[x] " : "[ ] ") : `${i + 1} `}${o.label}`,
+      }));
+      if (q.multiSelect) choices.push({ id: "done", label: "Done" });
+      const answer = await askBoth(
+        q.multiSelect ? "numbers (comma separated) or text> " : "number or text> ",
+        { title: q.header ?? "Question", body: q.question, choices, layout: "stack" },
+        req.signal,
+      );
+      if (answer === null) return { behavior: "deny", message: "The user dismissed the question without answering." };
+      if ("line" in answer) {
+        const line = answer.line.trim();
+        const picks = line
+          .split(",")
+          .map((t) => q.options[Number.parseInt(t.trim(), 10) - 1]?.label)
+          .filter((l): l is string => l !== undefined);
+        answers[q.question] = picks.length > 0 ? picks.join(", ") : line;
+        break;
+      }
+      if (answer.tap !== "done") {
+        const i = Number(answer.tap);
+        if (!q.multiSelect) {
+          answers[q.question] = q.options[i]!.label;
+          break;
+        }
+        if (picked.has(i)) picked.delete(i);
+        else picked.add(i);
+        continue;
+      }
+      answers[q.question] = [...picked].sort((a, b) => a - b).map((i) => q.options[i]!.label).join(", ");
+      break;
+    }
   }
   return { behavior: "allow", updatedInput: { questions, answers } };
 }
@@ -81,18 +142,20 @@ async function answerQuestions(req: PermissionRequest): Promise<PermissionResult
 async function requestPermission(req: PermissionRequest): Promise<PermissionResult> {
   if (req.toolName === "AskUserQuestion") return answerQuestions(req);
 
-  say(`\n--- permission: ${req.toolName} ---\n${summarise(req.toolName, req.input)}`);
+  const summary = summarise(req.toolName, req.input);
+  say(`\n--- permission: ${req.toolName} ---\n${summary}`);
   const canAlways = req.alwaysRules.length > 0;
   say(`  1. Allow once${canAlways ? "\n  2. Always allow" : ""}\n  3. Deny`);
-
-  const aborted = new Promise<null>((res) => req.signal.addEventListener("abort", () => res(null), { once: true }));
-  const line = await Promise.race([ask("1/2/3> "), aborted]);
-  if (line === null) {
-    pendingAnswer = null;
-    say("(request withdrawn)");
-    return { behavior: "deny", message: "Request was cancelled." };
+  const choices: Choice[] = [
+    { id: "1", label: "1 Allow once" },
+    ...(canAlways ? [{ id: "2", label: "2 Always allow" }] : []),
+    { id: "3", label: "3 Deny" },
+  ];
+  const answer = await askBoth("1/2/3> ", { title: `Allow ${req.toolName}?`, body: summary, choices, layout: "row" }, req.signal);
+  if (answer === null) {
+    return { behavior: "deny", message: req.signal.aborted ? "Request was cancelled." : "The user denied this action." };
   }
-  const choice = line.trim();
+  const choice = "tap" in answer ? answer.tap : answer.line.trim();
   if (choice === "1") return { behavior: "allow" };
   if (choice === "2" && canAlways) return { behavior: "allow", updatedPermissions: req.alwaysRules };
   // Anything that is not 1 or 2 denies; extra text becomes the note Claude sees.
@@ -105,9 +168,31 @@ const transcript = new Transcript(48);
 let tabletStatus = "ready";
 let view: View | null = null;
 let tablet: Tablet | null = null;
+let panel: Panel | null = null;
+const MODES: PermissionMode[] = ["default", "acceptEdits", "plan"];
+let mode: PermissionMode = "default";
+function setMode(next: PermissionMode): void {
+  void session.setPermissionMode(next).then(
+    () => {
+      mode = next;
+      panel?.setModeLabel(`Mode: ${mode}`);
+      say(`[mode ${mode}]`);
+    },
+    (e) => say(`[mode change failed: ${e}]`),
+  );
+}
 if (useTablet) {
   tablet = new Tablet();
-  view = new View(tablet, () => ({ status: tabletStatus, rows: transcript.rows() }));
+  view = new View(tablet, () => ({ status: tabletStatus, rows: transcript.rows() }), "a2", SOFT_ROWS);
+  panel = new Panel(
+    tablet,
+    (key) => {
+      if (key === "refresh") view?.redraw();
+      else if (key === "mode") setMode(MODES[(MODES.indexOf(mode) + 1) % MODES.length]!);
+      else if (!panel?.dismiss() && busy) void session.interrupt();
+    },
+    (rows) => view?.setCovered(rows),
+  );
   tablet.on("message", (m) => {
     if (m.t === "hello") {
       say(`[tablet] cell ${m.cell_w}x${m.cell_h} px, grid ${m.cols}x${m.rows}`);
@@ -118,6 +203,7 @@ if (useTablet) {
     say(`[tablet closed] ${why}`);
     view = null;
     tablet = null;
+    panel = null;
   });
 }
 const setStatus = (text: string) => {
@@ -129,7 +215,11 @@ let busy = false;
 const session = new Session({
   cwd,
   events: {
-    onReady: (i) => say(`[ready] model=${i.model} credential=${i.credential} mode=${i.permissionMode} cwd=${i.cwd}`),
+    onReady: (i) => {
+      mode = i.permissionMode as PermissionMode;
+      panel?.setModeLabel(`Mode: ${mode}`);
+      say(`[ready] model=${i.model} credential=${i.credential} mode=${i.permissionMode} cwd=${i.cwd}`);
+    },
     onText: (delta) => {
       transcript.appendAssistant(delta);
       view?.invalidate();
@@ -157,7 +247,7 @@ const session = new Session({
       say(`[turn ${i.ok ? "done" : `ended: ${i.detail}`} in ${(i.durationMs / 1000).toFixed(1)}s]`);
     },
     requestPermission: async (req) => {
-      setStatus(`waiting: allow ${req.toolName}? (answer on the Mac)`);
+      setStatus(req.toolName === "AskUserQuestion" ? "waiting for your answer" : `waiting: allow ${req.toolName}?`);
       try {
         return await requestPermission(req);
       } finally {
@@ -179,11 +269,7 @@ rl.on("line", (line) => {
   if (text === "/quit" || text === "/exit") return void session.close();
   if (text === "/stop") return void session.interrupt();
   if (text.startsWith("/mode ")) {
-    const mode = text.slice(6).trim() as PermissionMode;
-    return void session.setPermissionMode(mode).then(
-      () => say(`[mode ${mode}]`),
-      (e) => say(`[mode change failed: ${e}]`),
-    );
+    return setMode(text.slice(6).trim() as PermissionMode);
   }
   if (text.startsWith("/")) return say(`[unknown command ${text.split(" ")[0]}; commands: /mode /stop /quit]`);
   busy = true;

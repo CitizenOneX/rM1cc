@@ -32,7 +32,15 @@ export type HostMsg =
     }
   /** Redraw some rows of the page on screen, and optionally the status bar. */
   | { t: "patch"; id: number; rows: PatchRow[]; status?: [string, string]; wf?: PageWaveform }
+  /**
+   * The bottom panel: soft keys and, for a prompt, text above them. Covers
+   * the grid from top_row down until replaced; top_row = grid rows removes it.
+   */
+  | { t: "panel"; top_row: number; blocks: Block[]; keys: SoftKey[] }
   | { t: "bye"; reason?: string };
+
+/** A touch target on the content grid. */
+export type SoftKey = { id: string; label: string; col: number; row: number; w: number; h: number };
 
 /** New contents for one row: runs, a rule, or (with neither) blank. */
 export type PatchRow = { row: number; line?: Line; rule?: boolean };
@@ -50,6 +58,8 @@ export type TabletMsg =
       rows: number;
     }
   | { t: "key"; key: "left" | "right" | "home" }
+  /** A soft key was tapped. */
+  | { t: "tap"; key: string }
   | { t: "ack"; id: number; draw_ms: number; refresh_ms: number }
   | { t: "log"; msg: string }
   | { t: "bye"; reason: string };

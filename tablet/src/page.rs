@@ -2,7 +2,7 @@
 
 use crate::device::{SCREEN_H, SCREEN_W};
 use crate::fb::{Rect, Surface, BLACK, WHITE};
-use crate::proto::{Block, PatchRow, Run};
+use crate::proto::{Block, PatchRow, Run, SoftKey};
 use crate::text::{Style, TextRenderer};
 
 /// Where things go on the screen for a given cell size.
@@ -91,6 +91,11 @@ fn draw_rule<S: Surface>(s: &mut S, g: &Grid, row: i32) {
 pub fn draw_blocks<S: Surface>(s: &mut S, t: &mut TextRenderer, blocks: &[Block], antialias: bool) {
     let g = Grid::for_renderer(t);
     s.fill(g.content_rect(), WHITE);
+    draw_blocks_over(s, t, &g, blocks, antialias);
+}
+
+fn draw_blocks_over<S: Surface>(s: &mut S, t: &mut TextRenderer, g: &Grid, blocks: &[Block], antialias: bool) {
+    let g = *g;
     for block in blocks {
         match block {
             Block::Text { col, row, lines } => {
@@ -100,6 +105,45 @@ pub fn draw_blocks<S: Surface>(s: &mut S, t: &mut TextRenderer, blocks: &[Block]
             }
             Block::Rule { row } => draw_rule(s, &g, *row),
         }
+    }
+}
+
+/// Screen area of the panel that starts at grid row `top_row`: full width,
+/// down to the bottom edge.
+pub fn panel_rect(g: &Grid, top_row: i32) -> Rect {
+    let y = g.content_top + top_row.clamp(0, g.rows) * g.cell_h;
+    Rect::new(0, y, SCREEN_W, SCREEN_H - y)
+}
+
+/// Screen area of a soft key (what a tap is tested against).
+pub fn key_rect(g: &Grid, key: &SoftKey) -> Rect {
+    Rect::new(g.margin_x + key.col * g.cell_w, g.content_top + key.row * g.cell_h, key.w * g.cell_w, key.h * g.cell_h)
+}
+
+/// A bordered box with a centred bold label; filled black while pressed.
+pub fn draw_key<S: Surface>(s: &mut S, t: &mut TextRenderer, key: &SoftKey, pressed: bool) {
+    let g = Grid::for_renderer(t);
+    let r = key_rect(&g, key);
+    let (gap, border) = (5, 4);
+    let outer = Rect::new(r.x + gap, r.y + gap, r.w - 2 * gap, r.h - 2 * gap);
+    s.fill(r, WHITE);
+    s.fill(outer, BLACK);
+    if !pressed {
+        s.fill(Rect::new(outer.x + border, outer.y + border, outer.w - 2 * border, outer.h - 2 * border), WHITE);
+    }
+    let label = truncate(&key.label, (key.w - 1).max(0) as usize);
+    let cells = label.chars().count() as i32;
+    let style = Style { bold: true, inverse: pressed, underline: false };
+    t.draw(s, r.x + (r.w - cells * g.cell_w) / 2, r.y + (r.h - g.cell_h) / 2, &label, style, false);
+}
+
+/// Draw the panel's text and keys over whatever is there (the caller
+/// clears). Always 1-bit: the panel is refreshed with A2.
+pub fn draw_panel<S: Surface>(s: &mut S, t: &mut TextRenderer, blocks: &[Block], keys: &[SoftKey]) {
+    let g = Grid::for_renderer(t);
+    draw_blocks_over(s, t, &g, blocks, false);
+    for key in keys {
+        draw_key(s, t, key, false);
     }
 }
 
@@ -149,6 +193,34 @@ mod tests {
             }
         }
         assert_eq!(draw_patch(&mut s, &mut t, &[PatchRow { row: 999, line: vec![], rule: false }], false), None);
+    }
+
+    #[test]
+    fn keys_draw_inside_their_rect_and_invert_when_pressed() {
+        let mut t = TextRenderer::new(28);
+        let g = Grid::for_renderer(&t);
+        let key = SoftKey { id: "a".into(), label: "Deny".into(), col: 32, row: 24, w: 16, h: 3 };
+        let r = key_rect(&g, &key);
+        assert_eq!((r.w, r.h), (16 * 28, 3 * 60));
+        let count = |s: &MemSurface| {
+            let mut black = 0;
+            for y in 0..SCREEN_H {
+                for x in 0..SCREEN_W {
+                    if s.get(x, y) != WHITE {
+                        assert!(x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h, "ink outside the key");
+                        black += 1;
+                    }
+                }
+            }
+            black
+        };
+        let mut up = MemSurface::new();
+        draw_key(&mut up, &mut t, &key, false);
+        let mut down = MemSurface::new();
+        draw_key(&mut down, &mut t, &key, true);
+        assert!(count(&up) > 0);
+        assert!(count(&down) > (r.w * r.h / 2) as usize);
+        assert_eq!(panel_rect(&g, g.rows - 2).h, SCREEN_H - (g.content_top + (g.rows - 2) * g.cell_h));
     }
 
     #[test]

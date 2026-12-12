@@ -3,10 +3,10 @@
 //!
 //! Hold Left+Right together for 2 seconds to exit.
 
-use rm1cc::device::KEYS_PATH;
+use rm1cc::device::{pen_to_screen, touch_to_screen, KEYS_PATH, PEN_PATH, TOUCH_PATH};
 use rm1cc::fb::{Framebuffer, Rect, Surface, UpdateMode, Waveform, WHITE};
 use rm1cc::page::{self, Grid};
-use rm1cc::proto::{self, HostMsg, PageWaveform, TabletMsg};
+use rm1cc::proto::{self, Block, HostMsg, PageWaveform, SoftKey, TabletMsg};
 use rm1cc::text::{TextRenderer, DEFAULT_CELL_W};
 use std::fs::File;
 use std::io::{self, Read};
@@ -18,8 +18,23 @@ enum Event {
     Host(HostMsg),
     HostGone(String),
     Key(&'static str),
+    /// Finger or pen touched the screen at this point.
+    PointerDown(i32, i32),
+    PointerUp,
     ExitChord,
 }
+
+/// The panel on screen, kept so page turns can redraw it and taps can be
+/// matched to keys.
+struct Panel {
+    top_row: i32,
+    blocks: Vec<Block>,
+    keys: Vec<SoftKey>,
+}
+
+/// A press held longer than this is dropped without a tap: the way out of
+/// a key touched by mistake.
+const PRESS_CANCEL: Duration = Duration::from_millis(1500);
 
 fn send(msg: &TabletMsg) {
     // If the host has gone, the stdin reader reports it; nothing to do here.
@@ -105,6 +120,85 @@ fn key_reader(tx: mpsc::Sender<Event>) {
     }
 }
 
+/// Reports where the finger (first touch only) or the pen tip goes down, and
+/// when it lifts. Movement in between is not reported.
+fn pointer_reader(tx: mpsc::Sender<Event>) {
+    const EV_SYN: u16 = 0;
+    const EV_KEY: u16 = 1;
+    const EV_ABS: u16 = 3;
+    const BTN_TOUCH: u16 = 330;
+    const ABS_MT_SLOT: i32 = 47;
+    let (Ok(mut pen), Ok(mut touch)) = (File::open(PEN_PATH), File::open(TOUCH_PATH)) else {
+        send(&TabletMsg::Log { msg: "cannot open the pen or touch device; soft keys will not respond".into() });
+        return;
+    };
+    // Pen: raw position, tip down, down already reported.
+    let (mut pen_x, mut pen_y, mut pen_tip, mut pen_sent) = (0, 0, false, false);
+    // Touch: current slot, slot 0 position, slot 0 in contact, down reported.
+    let (mut slot, mut t_x, mut t_y, mut t_on, mut t_sent) = (0, 0, 0, false, false);
+    let mut buf = [0u8; 16 * 64];
+    loop {
+        let mut pfds = [
+            libc::pollfd { fd: pen.as_raw_fd(), events: libc::POLLIN, revents: 0 },
+            libc::pollfd { fd: touch.as_raw_fd(), events: libc::POLLIN, revents: 0 },
+        ];
+        if unsafe { libc::poll(pfds.as_mut_ptr(), 2, -1) } <= 0 {
+            continue;
+        }
+        for (i, pfd) in pfds.iter().enumerate() {
+            if pfd.revents & libc::POLLIN == 0 {
+                continue;
+            }
+            let is_pen = i == 0;
+            let Ok(n) = (if is_pen { pen.read(&mut buf) } else { touch.read(&mut buf) }) else { continue };
+            for ev in buf[..n].chunks_exact(16) {
+                let kind = u16::from_le_bytes([ev[8], ev[9]]);
+                let code = u16::from_le_bytes([ev[10], ev[11]]) as i32;
+                let value = i32::from_le_bytes([ev[12], ev[13], ev[14], ev[15]]);
+                let event = if is_pen {
+                    match (kind, code) {
+                        (EV_ABS, 0) => { pen_x = value; None }
+                        (EV_ABS, 1) => { pen_y = value; None }
+                        (EV_KEY, c) if c == BTN_TOUCH as i32 => { pen_tip = value == 1; None }
+                        (EV_SYN, 0) if pen_tip && !pen_sent => {
+                            pen_sent = true;
+                            let (x, y) = pen_to_screen(pen_x, pen_y);
+                            Some(Event::PointerDown(x, y))
+                        }
+                        (EV_SYN, 0) if !pen_tip && pen_sent => { pen_sent = false; Some(Event::PointerUp) }
+                        _ => None,
+                    }
+                } else {
+                    match (kind, code) {
+                        (EV_ABS, ABS_MT_SLOT) => { slot = value; None }
+                        (EV_ABS, 57) if slot == 0 => { t_on = value >= 0; None }
+                        (EV_ABS, 53) if slot == 0 => { t_x = value; None }
+                        (EV_ABS, 54) if slot == 0 => { t_y = value; None }
+                        (EV_SYN, 0) if t_on && !t_sent => {
+                            t_sent = true;
+                            let (x, y) = touch_to_screen(t_x, t_y);
+                            Some(Event::PointerDown(x, y))
+                        }
+                        (EV_SYN, 0) if !t_on && t_sent => { t_sent = false; Some(Event::PointerUp) }
+                        _ => None,
+                    }
+                };
+                if let Some(e) = event {
+                    if tx.send(e).is_err() {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Redraw one key and refresh it without waiting, so the press shows at once.
+fn show_key(fb: &mut Framebuffer, text: &mut TextRenderer, key: &SoftKey, pressed: bool) {
+    page::draw_key(fb, text, key, pressed);
+    let _ = fb.update(page::key_rect(&Grid::for_renderer(text), key), Waveform::A2, UpdateMode::Partial);
+}
+
 fn refresh(fb: &mut Framebuffer, rect: Rect, wf: Waveform, mode: UpdateMode) -> u32 {
     let start = Instant::now();
     match fb.update(rect, wf, mode) {
@@ -147,8 +241,14 @@ fn run(cell_w: i32) -> io::Result<&'static str> {
 
     let (tx, rx) = mpsc::channel();
     let tx2 = tx.clone();
+    let tx3 = tx.clone();
     std::thread::spawn(move || host_reader(tx));
     std::thread::spawn(move || key_reader(tx2));
+    std::thread::spawn(move || pointer_reader(tx3));
+
+    let mut panel: Option<Panel> = None;
+    // Index of the key being pressed, and when the press began.
+    let mut pressed: Option<(usize, Instant)> = None;
 
     for event in rx {
         match event {
@@ -161,6 +261,9 @@ fn run(cell_w: i32) -> io::Result<&'static str> {
             }
             Event::Host(HostMsg::Config { cell_w }) => {
                 text = TextRenderer::new(cell_w);
+                // The host lays the panel out again for the new grid.
+                panel = None;
+                pressed = None;
                 send_hello(&text);
             }
             Event::Host(HostMsg::Page { id, status_left, status_right, blocks, wf, full }) => {
@@ -172,6 +275,11 @@ fn run(cell_w: i32) -> io::Result<&'static str> {
                 let start = Instant::now();
                 page::draw_status(&mut fb, &mut text, &status_left, &status_right, antialias);
                 page::draw_blocks(&mut fb, &mut text, &blocks, antialias);
+                if let Some(p) = &panel {
+                    fb.fill(page::panel_rect(&Grid::for_renderer(&text), p.top_row), WHITE);
+                    page::draw_panel(&mut fb, &mut text, &p.blocks, &p.keys);
+                    pressed = None;
+                }
                 let draw_ms = start.elapsed().as_millis() as u32;
                 let refresh_ms = if full {
                     refresh(&mut fb, Rect::SCREEN, Waveform::Gc16, UpdateMode::Full)
@@ -189,7 +297,11 @@ fn run(cell_w: i32) -> io::Result<&'static str> {
                 };
                 send(&TabletMsg::Ack { id, draw_ms, refresh_ms });
             }
-            Event::Host(HostMsg::Patch { id, rows, status, wf }) => {
+            Event::Host(HostMsg::Patch { id, mut rows, status, wf }) => {
+                // Rows under the panel stay covered.
+                if let Some(p) = &panel {
+                    rows.retain(|r| r.row < p.top_row);
+                }
                 let antialias = wf == PageWaveform::Gc16;
                 let waveform = match wf {
                     PageWaveform::Du => Waveform::Du,
@@ -212,6 +324,41 @@ fn run(cell_w: i32) -> io::Result<&'static str> {
                     let _ = fb.wait(m);
                 }
                 send(&TabletMsg::Ack { id, draw_ms, refresh_ms: start.elapsed().as_millis() as u32 - draw_ms });
+            }
+            Event::Host(HostMsg::Panel { top_row, blocks, keys }) => {
+                let g = Grid::for_renderer(&text);
+                let top_row = top_row.clamp(0, g.rows);
+                // Clear whichever is taller, the old panel or the new one.
+                let old_top = panel.as_ref().map_or(g.rows, |p| p.top_row);
+                let rect = page::panel_rect(&g, old_top.min(top_row));
+                fb.fill(rect, WHITE);
+                page::draw_panel(&mut fb, &mut text, &blocks, &keys);
+                pressed = None;
+                panel = (top_row < g.rows).then_some(Panel { top_row, blocks, keys });
+                refresh(&mut fb, rect, Waveform::A2, UpdateMode::Full);
+            }
+            Event::PointerDown(x, y) => {
+                let g = Grid::for_renderer(&text);
+                let hit = panel.as_ref().and_then(|p| {
+                    p.keys.iter().position(|k| {
+                        let r = page::key_rect(&g, k);
+                        x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
+                    })
+                });
+                if let (Some(i), Some(p), None) = (hit, &panel, pressed) {
+                    show_key(&mut fb, &mut text, &p.keys[i], true);
+                    pressed = Some((i, Instant::now()));
+                }
+            }
+            Event::PointerUp => {
+                if let (Some((i, since)), Some(p)) = (pressed.take(), &panel) {
+                    if let Some(key) = p.keys.get(i) {
+                        if since.elapsed() < PRESS_CANCEL {
+                            send(&TabletMsg::Tap { key: &key.id });
+                        }
+                        show_key(&mut fb, &mut text, key, false);
+                    }
+                }
             }
             Event::Host(HostMsg::Bye { .. }) => return Ok("host said bye"),
             Event::HostGone(why) => {
