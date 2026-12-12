@@ -1,0 +1,587 @@
+# rM1cc — an e-ink client for Claude Code on the reMarkable 1
+
+Status: **plan approved 2026-12-12; decisions recorded in §1.** Surveyed 2026-12-12.
+
+Claims below are marked **[measured]** (read off this device or this Mac today),
+**[docs]** (checked against the current Agent SDK docs), or **[expected]**
+(from libremarkable/FBInk and general rM1 knowledge; not yet confirmed on this
+OS build because confirming means drawing to the screen).
+
+---
+
+## 1. Decisions (settled 2026-12-12)
+
+| # | Question | Decision |
+|---|---|---|
+| 1 | Disable password SSH now | **Yes. Done** (§3) |
+| 2 | Stop xochitl while the renderer runs | **Yes** |
+| 3 | Automatic updates | **Off while developing. Done** (§2) |
+| 4 | Renderer language | **Rust, static musl.** Toolchain lives on the Projects volume (§8) |
+| 5 | Transport | **SSH stdio channel** |
+| 6 | Free-writing box | **Explicit Send button; the ink goes to Claude as an image.** No auto-submit, no separate recogniser to start with (§6.3) |
+
+Principle from review: keep it simple first, and add a fallback only when a
+real problem shows up.
+
+---
+
+## 2. Device survey (read only)
+
+### System
+
+| Item | Value |
+|---|---|
+| Model | reMarkable 1.0, i.MX6 SoloLite, 1 core ARMv7 (Cortex-A9), NEON + VFPv3, hard-float |
+| CPU frequency | 396 / 792 / 996 MHz, `ondemand` governor |
+| RAM | 477 MB total; ~297 MB available with xochitl running; no swap |
+| OS | 3.29.1.0 (Codex Linux 6.0.112 "wrynose"), build 20261028104944 |
+| Kernel | 5.4.70-v1.6.4-rm10x |
+| Userland | glibc 2.43, libstdc++ 6.0.36, Qt 6.10.3, systemd, BusyBox 1.37 |
+| Tools present | `evtest`, `fbset`, `rsync`, `scp`, `wget`, `nc`, `systemd-run`. No Python, no `strace`, no package manager, no Toltec/Entware |
+
+All [measured].
+
+### Storage
+
+| Mount | Size | Free | Notes |
+|---|---|---|---|
+| `/` (mmcblk1p2, ext4, rw) | 228 MB | **12 MB (94% full)** | Active root. Replaced wholesale by OS updates |
+| mmcblk1p3 | 244 MB | — | Fallback root (A/B: `active_partition=2`, `fallback_partition=3`) |
+| `/home` (mmcblk1p7) | 6.5 GB | **5.8 GB** | Survives updates. Everything of ours lives in `/home/root/rm1cc/` |
+
+### Automatic updates
+
+- As found: `update-engine.service` (binary: `fakeupdateengine_service`) and
+  `swupdate.service` enabled and running, no opt-out key in `xochitl.conf`.
+- **Now off.** Set `AutoUpdate=false` under `[General]` in `xochitl.conf`
+  (with xochitl stopped for the edit). On restart xochitl stopped and
+  disabled `update-engine.service` itself, so the OS honours the key. The
+  same switch is in the tablet's settings UI; turn it back on there, or set
+  the key to `true`, when development is done.
+- The setting lives in `/home`, so it should survive an update, but the host
+  will check `update-engine` on connect anyway.
+- An update writes the other root partition and switches to it: changes under
+  `/etc` are lost, `/home` (our binary, `authorized_keys`) is kept.
+
+### Display
+
+| Item | Value |
+|---|---|
+| Device | `/dev/fb0`, `mxc_epdc_fb` (driver `imx_epdc_fb`), panel firmware `epdc_ES103CS1.fw` |
+| Geometry | 1404 × 1872 visible, 1408 × 3840 virtual, stride 2816 bytes |
+| Pixel format | 16 bpp RGB565; `rotate` = 1 |
+| Refresh | ~47 Hz panel timing; PMIC MAX17135 |
+| Owner | xochitl, via Qt plugins `libepaper.so` / `libqsgepaper.so` |
+
+Geometry is [measured]. The update interface is [expected], unchanged from
+the standard i.MX EPDC ABI:
+
+- `MXCFB_SEND_UPDATE` = `_IOW('F', 0x2E, struct mxcfb_update_data)`: region,
+  waveform mode, update mode (partial/full), marker, temperature, flags.
+- `MXCFB_WAIT_FOR_UPDATE_COMPLETE` = `_IOWR('F', 0x2F, struct mxcfb_update_marker_data)`:
+  block until a marker finishes; this is how we time refreshes.
+- Waveform mode numbers on rM1: `INIT`=0, `DU`=1, `GC16`=2, `GC16_FAST`=3,
+  `A2`=4, `GL16`=5, `DU4`=7, `AUTO`=257.
+- Flags of interest: force-monochrome (needed for A2/DU on non-binary source
+  pixels) and the EPDC's own Y1/Y4 dithering.
+
+This device now runs a 5.4 kernel, newer than the one those libraries were
+written against, so M1's first job is a test card that confirms each mode
+number and measures its latency.
+
+### Input
+
+All [measured] with `evtest`.
+
+| Device | Node | Axes / keys |
+|---|---|---|
+| Pen: Wacom I2C Digitizer | `/dev/input/event0` | X 0–20967, Y 0–15725 (landscape-oriented, needs rotating), pressure 0–4095, distance 0–255, tilt ±9000; `BTN_TOOL_PEN`, `BTN_TOOL_RUBBER`, `BTN_TOUCH`, `BTN_STYLUS`, `BTN_STYLUS2` |
+| Buttons: gpio-keys | `/dev/input/event1` | `KEY_LEFT`, `KEY_HOME`, `KEY_RIGHT`, `KEY_POWER`, `KEY_WAKEUP` |
+| Touch: cyttsp5_mt | `/dev/input/event2` | Multitouch protocol B, 32 slots, X 0–767, Y 0–1023 (needs scaling and, [expected], flipping), pressure and major/minor |
+
+### Network and SSH
+
+- `usb0` 10.11.99.1/29 (Mac gets 10.11.99.2 from `udhcpd`); `wlan0` on the LAN.
+- Dropbear v2025.89, socket-activated: `dropbear.socket` listens on **port 22
+  on all interfaces**, one `dropbear@.service` per connection.
+- Arguments come from `/etc/default/dropbear`, currently
+  `DROPBEAR_EXTRA_ARGS=" -B"` (allow blank-password logins). Root password
+  login is enabled. No firewall tooling is installed.
+- The root password is also stored in plain text in
+  `/home/root/.config/remarkable/xochitl.conf` (`DeveloperPassword`); that is
+  stock behaviour.
+
+---
+
+## 3. SSH access
+
+### Done
+
+- Dedicated key `~/.ssh/id_ed25519_rm1` (ed25519, no passphrase so the daemon
+  can use it unattended), installed in `/home/root/.ssh/authorized_keys`.
+- Key-only login confirmed over USB, and over Wi-Fi.
+- `Host rm1` alias added to `~/.ssh/config` (`IdentitiesOnly yes`).
+- **Password auth disabled** on 2026-12-12 using the procedure below. Both
+  the USB and Wi-Fi addresses now offer `publickey` only; key login confirmed
+  on both. The original file is kept at `/home/root/rm1cc/dropbear.orig`.
+
+### How password auth was disabled
+
+`/etc/default/dropbear` now reads:
+
+```
+DROPBEAR_EXTRA_ARGS=" -s"
+```
+
+`-s` disables password logins for everyone; dropping `-B` removes blank
+passwords. Socket activation means the next connection picks it up with no
+restart. A narrower alternative keeps passwords on USB only: bind the stock
+socket to `10.11.99.1:22` and add a second socket/service pair for `wlan0`
+with `-s`. I prefer the global `-s`: one line, and the key works on both paths.
+
+Procedure, so a mistake can't lock us out:
+
+1. Keep one SSH session open throughout.
+2. Arm an automatic revert before editing:
+   `systemd-run --on-active=10min --unit=dropbear-revert cp /home/root/rm1cc/dropbear.orig /etc/default/dropbear`.
+3. Edit the file, then open a **new** connection with the key and confirm a
+   password attempt is refused.
+4. If good, `systemctl stop dropbear-revert.timer`. If not, wait ten minutes.
+
+OS updates reset `/etc`, so password auth comes back after every update. The
+host daemon will check the file on each connect and tell you when it has
+reverted.
+
+### Recovery over USB if it goes wrong
+
+In order of effort:
+
+1. Key login over USB still works: `-s` only removes passwords.
+2. The auto-revert timer above restores the original file.
+3. `authorized_keys` broken and password off: boot the fallback root, or let
+   an OS update install a fresh root; both restore stock dropbear settings.
+   The password still works there.
+4. Last resort: i.MX USB recovery mode (hold the middle button while powering
+   on, then load a recovery image with `uuu`/`imx_usb` and mount the eMMC).
+   I haven't tested this on this device and would rather never need it.
+
+---
+
+## 4. Architecture
+
+```
+ Mac mini                                              reMarkable 1
+┌──────────────────────────────────────────┐          ┌─────────────────────────────┐
+│ rm1cc-host (Node 24, TypeScript)         │          │ rm1cc (Rust, static ARMv7)  │
+│                                          │   SSH    │                             │
+│  Agent SDK ──► transcript model          │  stdio   │  protocol ─► page store     │
+│  query()        │                        │◄────────►│      │                      │
+│  canUseTool     ▼                        │ over USB │      ▼                      │
+│            layout + pagination ─► pages  │          │  renderer ─► /dev/fb0       │
+│            of blocks                     │          │  refresh scheduler (EPDC)   │
+│  input router ◄── keys, text, taps       │          │  input: pen, touch, buttons │
+│  ink rasteriser ◄── strokes (→ image)    │          │  soft keys, Graffiti, ink   │
+│  image pipeline (phase 2)                │          │                             │
+└──────────────────────────────────────────┘          └─────────────────────────────┘
+```
+
+### Host daemon
+
+- **TypeScript on Node** with `@anthropic-ai/claude-agent-sdk`. The SDK runs
+  the Claude Code binary; Claude Code 2.1.345 and Node 24.8 are already on
+  this Mac [measured].
+- **Auth: your Ultra plan, no API key.** The SDK's Claude Code process uses
+  the login already stored by `claude` on this Mac. `ANTHROPIC_API_KEY` is
+  unset in this shell and absent from your shell profiles [measured]. The
+  daemon will also strip `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` from
+  the environment it passes to the SDK (`options.env` replaces the subprocess
+  environment [docs]) and refuse to continue if the session's init message
+  reports an API key as the credential source.
+  - Caveat [docs]: the SDK docs say third-party developers may not offer
+    claude.ai login in their products and point to API keys. This is your own
+    tool on your own machine using your own Claude Code login, which is a
+    different situation, but the docs don't spell that case out. M2 is a
+    five-minute smoke test that settles whether it works in practice.
+- **One long-lived `query()` in streaming-input mode** (prompt is an async
+  generator), so we can send follow-ups, `interrupt()`, and
+  `setPermissionMode()` mid-session [docs]. `includePartialMessages: true`
+  gives token-level stream events for live text.
+- **Transcript model → layout → pages.** The host keeps the conversation as a
+  list of items (user prompt, assistant text, code, tool call summary, tool
+  result summary, image). Layout turns that into fixed-size pages of
+  positioned blocks. The tablet never reflows anything.
+- **No scrolling.** The transcript is paginated. Streaming output fills the
+  last page; when full, a new page starts. The hardware Left/Right buttons
+  page back and forward; a "follow" flag keeps you on the newest page.
+
+### Tablet renderer
+
+- Single process, single thread plus an input reader. Owns `/dev/fb0` and the
+  three input devices while xochitl is stopped.
+- Draws blocks into the mmap'd framebuffer and schedules EPDC updates.
+- Runs the latency-sensitive input locally: pen ink, soft-key press feedback,
+  Graffiti recognition and input-line echo. Everything else is host-driven.
+
+### Text and fonts
+
+MVP uses **one monospaced family (regular + bold) at two sizes, on a cell
+grid**. Layout on the host is then integer arithmetic with no font-metric
+mismatch between host and tablet. The tablet rasterises glyphs once into a
+cache. At 226 dpi a 14 × 28 px cell gives roughly 96 columns × 40 rows of
+content above the input panel. Proportional text for prose is a later
+refinement: same protocol, host-side metrics table.
+
+### Screen regions (portrait, 1404 × 1872)
+
+| Region | Height | Content |
+|---|---|---|
+| Status bar | ~56 px | Session state, permission mode, page n/m, battery, link state |
+| Content | ~1180 px (expands to ~1650 when the panel is collapsed) | Page of blocks |
+| Input line | ~76 px | Tablet-local editable line with cursor |
+| Soft-key row | ~120 px | Enter, Esc, 1, 2, 3, Shift+Tab, Ctrl+C, ← ↑ ↓ → |
+| Writing area | ~440 px | Graffiti zone, or the free-writing box (toggle) |
+
+### Waveform policy
+
+| Content | Waveform | Why |
+|---|---|---|
+| Pen ink, key-press feedback, cursor | DU (A2 if M1 shows it's faster and clean) | Fastest black/white transitions, no flash |
+| Streaming text, 1-bit glyphs | DU, partial | No flash; several non-overlapping regions can update concurrently |
+| Finished text block, optional anti-aliased re-render | GL16, partial | Greys without a full flash |
+| Images | GC16, partial, on the image rect | 16 real grey levels |
+| Page turn | DU normally; GC16 full every Nth turn | Ghost cleanup |
+| Idle cleanup | GC16 full after a dirt budget is spent and the pen has been idle ~2 s | Never flashes mid-stroke |
+
+The refresh scheduler coalesces: stream text is batched per line at a floor
+interval (start at 200 ms, tune in M4), an update to a region that is still
+refreshing is merged into the next one, and every region keeps a "partial
+updates since last GC16" counter that feeds the cleanup budget.
+
+---
+
+## 5. Wire protocol
+
+### Transport
+
+The host runs `ssh rm1 /home/root/rm1cc/launch` and speaks the protocol over
+that channel's stdin/stdout.
+
+- Authenticated and encrypted with the key from §3; no new listening port on
+  the tablet.
+- Identical over USB now and Wi-Fi later; only the `Host` entry changes.
+- Lifetime is tied to the connection: if the host or cable goes away the
+  renderer sees EOF, shows a "disconnected" card with a **Return to
+  reMarkable** target, and exits after a timeout.
+- Cost: dropbear encryption on a 1 GHz core. Traffic is a few kB/s of text and
+  occasional ~100 kB images, so I expect this to be negligible. M3 measures
+  it; the fallback is a TCP socket bound to `10.11.99.1` only.
+
+### Framing
+
+```
+u32 LE  length of payload
+u8      kind      'J' = UTF-8 JSON message, 'B' = binary blob
+u8      flags     bit0 = zstd-compressed payload
+u16 LE  reserved
+payload
+```
+
+Blobs carry a 4-byte id at the start of the payload; a JSON message refers to
+a blob by that id and always follows it. JSON keeps the control plane easy to
+log and replay; the protocol version is negotiated in `hello`.
+
+### Host → tablet
+
+| `t` | Purpose | Key fields |
+|---|---|---|
+| `hello` | Version, config | `proto`, cell size, refresh tuning |
+| `page` | Replace the whole content page | `page_id`, `n`, `of`, `blocks[]`, `refresh` hint |
+| `patch` | Change part of the current page (streaming) | `page_id`, `rev`, ops: `append_text`, `replace_block`, `add_block` |
+| `status` | Status-bar fields | `state`, `mode`, `battery?`, `note` |
+| `panel` | Set panel mode | `collapsed` / `graffiti` / `freewrite`, soft-key enable mask |
+| `prompt` | Modal with tap targets (permissions, questions) | `prompt_id`, `title`, `body blocks[]`, `targets[]` |
+| `prompt_close` | Dismiss a modal (answered elsewhere or aborted) | `prompt_id` |
+| `input_set` | Set the input line (history recall) | `text`, `cursor` |
+| `attach` | Show or remove a drawing chip beside the input line | `attach_id`, thumbnail blob, `remove?` |
+| `refresh` | Force a cleanup | `mode`, `rect?` |
+| `bye` | Clean shutdown | `reason` |
+
+Block types: `text` (rows of styled runs, already wrapped), `code` (same, with
+a rule and optional language tag), `rule`, `image` (blob id, rect, 4 bpp),
+`target` (rect, id, label, style). Every block has an absolute rect in pixels
+and a waveform hint.
+
+### Tablet → host
+
+| `t` | Purpose | Key fields |
+|---|---|---|
+| `hello` | Capabilities | `proto`, screen size, OS version, binary version, battery |
+| `key` | Soft key or hardware button | `key`, `mods` |
+| `input` | Input line changed or submitted | `text`, `submit` |
+| `tap` | Tap target hit | `target_id`, `prompt_id?` |
+| `nav` | Page request | `prev` / `next` / `first` / `last` |
+| `ink` | Free-writing box contents, on Send | `attach_id`, box size, strokes as delta-encoded points (blob) |
+| `ack` | Refresh timing for a `page`/`patch` | `rev`, `queued_ms`, `done_ms`, `waveform` |
+| `power` | Suspend/resume, battery | `event`, `battery` |
+| `log` | Diagnostics | `level`, `msg` |
+
+`ack` is what lets the host adapt its batching to real panel latency and gives
+us the numbers for the risk section.
+
+---
+
+## 6. Input panel
+
+This is not a terminal emulator, so the soft keys map to SDK actions rather
+than escape sequences.
+
+### 6.1 Soft-key row
+
+| Key | Idle / composing | While Claude is working | In a prompt |
+|---|---|---|---|
+| Enter | Submit the input line | Queue the line as a follow-up | Choose the highlighted target |
+| Esc | Clear the input line | `interrupt()` the turn | Deny / dismiss |
+| 1 / 2 / 3 | Insert the digit | Insert the digit | Choose option 1 / 2 / 3 |
+| Shift+Tab | Cycle permission mode: default → acceptEdits → plan (`setPermissionMode`) | Same | — |
+| Ctrl+C | Clear line; twice within 2 s ends the session | `interrupt()`; twice ends the session | Deny and interrupt |
+| ↑ ↓ | Prompt history | — | Move highlight |
+| ← → | Cursor in the input line | — | Move highlight |
+
+Hardware buttons: Left/Right page the transcript, Home toggles the panel
+(hold 2 s: exit to xochitl), Power suspends.
+
+Key presses invert the key locally with DU before the host hears about them.
+
+### 6.2 Graffiti zone (on device)
+
+- Unistroke alphabet recognised with **$1 in its Protractor form, with
+  rotation invariance bounded to about ±20°**. Stock $1 is fully rotation
+  invariant, which would merge Graffiti shapes that differ only by
+  orientation. **$N** handles the few glyphs that are more natural as two
+  strokes.
+- Classic split: letters on the left two-thirds, digits on the right third.
+  Shift is an upstroke, punctuation is a tap then a stroke, and space,
+  backspace and return are horizontal and diagonal strokes.
+- Pipeline: pen-down to pen-up → resample to 64 points → normalise → score
+  against templates → emit the character if the score clears a threshold,
+  otherwise flash the zone border. A few milliseconds on this CPU.
+- Ink is drawn with DU as you write and erased on recognition. The character
+  is echoed into the tablet-local input line immediately; the host is told
+  through `input`.
+- Templates live in a data file so you can re-train a glyph from the tablet
+  later without rebuilding.
+
+### 6.3 Free-writing box (ink goes to Claude as an image)
+
+The Graffiti zone and the box are deliberately different channels. Graffiti
+is recognised on the device and produces characters. The box is a small
+canvas: a sentence, a sketch, a snippet of code with an arrow pointing at
+it. Nothing tries to turn it into text; the model on the other side can see.
+
+1. The panel switches to a full-width box. Ink is drawn locally with DU. The
+   pen's eraser end erases. There is **no timer**: you can stop and think.
+2. Buttons: **Send**, **Undo** (last stroke), **Clear**.
+3. **Send** transmits the strokes as vectors. The host rasterises them to a
+   PNG (black on white, cropped to the ink with a margin) and shows the
+   result on the tablet as a thumbnail chip beside the input line: this is
+   the preview. Tapping the chip removes it.
+4. **Enter** is the confirm step: it submits the input line plus any attached
+   drawings as one user message (text block + image blocks) to the same
+   Claude session. A drawing on its own is a valid message.
+
+Not built until there is a reason:
+
+- Transcribing the box into the input line (Apple Vision on the Mac would be
+  the first choice: offline and fast).
+- Dedicated soft keys for symbols that Graffiti handles badly (`{ } | \ ~ `
+  and friends). Likely the first addition once M6 is in use.
+
+---
+
+## 7. Permission prompts
+
+The SDK's `canUseTool(toolName, input, { signal, suggestions })` callback
+fires when a tool call falls through to a prompt, and for `AskUserQuestion`.
+It may stay pending indefinitely [docs].
+
+- The host turns each call into a `prompt` modal and awaits a `tap`:
+  - Title: the tool name. Body: a readable summary (Bash command and
+    description, the file path and a trimmed diff for Edit/Write, the URL for
+    WebFetch), paginated if long.
+  - Targets, full width and about 150 px tall:
+    **1 Allow once** → `{ behavior: "allow", updatedInput: input }`;
+    **2 Always allow** (only when `suggestions` is non-empty) → allow plus
+    `updatedPermissions` from the suggestions;
+    **3 Deny** → `{ behavior: "deny", message }`.
+    The 1/2/3 soft keys do the same.
+  - **Deny with a note** opens the writing panel; the note becomes the deny
+    message so Claude can adjust.
+- `AskUserQuestion` uses the same modal: each option is a target (multi-select
+  toggles, then Enter), plus **Other** which takes handwriting. The answer
+  goes back as `updatedInput: { questions, answers }` [docs].
+- If `signal` aborts, the host sends `prompt_close`.
+- The modal is black on white and drawn with DU, so it appears quickly. A tap
+  inverts the target at once; the host confirms by closing the modal.
+- Prompts queue; the status bar shows how many are waiting.
+- Calls already allowed by rules or the permission mode never reach the
+  callback [docs], so the status bar always shows the current mode.
+
+---
+
+## 8. Language and toolchain for the tablet (ARMv7)
+
+| | Rust + libremarkable | C++ + FBInk |
+|---|---|---|
+| Framebuffer / EPDC | rM1 support built in: mmap, update ioctls, waveform enums | The most mature e-ink library; handles many device quirks; actively maintained |
+| Input | evdev wrappers for pen, touch and buttons with rM1 rotation handled | None; we write evdev code ourselves |
+| Text | Bring a rasteriser (`fontdue` / `ab_glyph`) | Built-in bitmap fonts and TrueType via stb |
+| Images | `png` / `image` crates | Built in, including dithering |
+| Cross-compile from this Mac | `rustup target add armv7-unknown-linux-musleabihf`, link with `rust-lld`; no sysroot | Needs a GCC cross toolchain and sysroot, in practice a Docker image under colima |
+| Linking | Fully static musl binary; independent of the device's glibc and Qt | Dynamic against device glibc 2.43, or a static build that takes more care |
+| Safety for a long-running process that parses a protocol and input | Strong | Manual |
+| Recognisers ($1/$N), protocol, scheduler | Comfortable: serde, enums, tests on the Mac | Fine, more boilerplate |
+| Risk | libremarkable is lightly maintained and predates this 5.4 kernel | FBInk's rM1 path is better trodden; the toolchain is the pain |
+
+**Recommendation: Rust, static musl.** The parts FBInk is best at (text and
+image drawing) are parts we want to own anyway, because the host dictates
+layout. What we need from a library is small: mmap, two ioctls, three evdev
+readers. I'd start on libremarkable for those and keep the door open to
+replacing it with ~300 lines of our own if the 5.4 kernel disagrees with it.
+A static binary in `/home` is also the best defence against OS updates.
+FBInk remains the reference when a waveform behaves unexpectedly; its `fbink`
+CLI is a useful second opinion in M1.
+
+Build setup: the Mac's internal disk is short of space, so the toolchain is
+installed on the Projects volume at `/Volumes/Projects/Tools/rust`
+(`RUSTUP_HOME` and `CARGO_HOME` both there; ~600 MB; Rust 1.100.1, minimal
+profile, target `armv7-unknown-linux-musleabihf`). Nothing is in `~/.cargo`
+or `~/.rustup` and no shell profile was edited: run
+`. /Volumes/Projects/Tools/rust/env.sh` or use the repo's build script, which
+sources it. Build output stays in the repo, also on the Projects volume. Logic
+that doesn't touch hardware (protocol, layout fixtures, recognisers, refresh
+scheduler) gets unit tests that run natively on the Mac, plus a framebuffer
+simulator that writes PNGs so layouts can be reviewed without the tablet.
+
+Repo layout:
+
+```
+host/      TypeScript daemon, layout, ink rasteriser, image pipeline
+tablet/    Rust crate: renderer, input, recognisers
+proto/     Message schema and golden fixtures shared by both sides' tests
+tools/     deploy script, USB re-enumeration helper, test cards
+```
+
+---
+
+## 9. Launching and getting back to xochitl
+
+No Toltec, no launcher install, nothing written to the root filesystem.
+
+- **Start** (from the host): `ssh rm1 /home/root/rm1cc/launch`, which runs the
+  renderer as a transient unit:
+
+  ```
+  systemctl stop xochitl
+  systemd-run --unit=rm1cc --pipe --wait \
+      -p ExecStopPost='/bin/systemctl start xochitl' \
+      /home/root/rm1cc/rm1cc
+  ```
+
+  `ExecStopPost` runs however the renderer ends (clean exit, crash, kill), so
+  xochitl always comes back. A clean stop also avoids xochitl's 60 s watchdog,
+  which rules out simply pausing it.
+- **Return**: hold Home for 2 s, tap **Return to reMarkable** on the
+  disconnected card, end the session with Ctrl+C twice, or stop the host.
+- **If everything hangs**: hold Power to reboot. Nothing of ours starts at
+  boot, so the tablet comes up stock.
+- **While xochitl is stopped** we take over what it normally does: Power
+  button → `systemctl suspend`, an idle-sleep timer, and a battery reading in
+  the status bar. USB networking and Wi-Fi are run by other services and
+  should be unaffected [expected]; M1 confirms.
+- **Launching from the tablet itself**, with the Mac only as a server, needs
+  something persistent on the device. Out of scope for the MVP and I'd ask
+  before doing it.
+
+---
+
+## 10. Images (phase 2)
+
+Host side:
+
+1. Decode (PNG, JPEG, and SVG via rasterisation) and convert to linear
+   greyscale.
+2. Scale to the block's rect; cap at the content area (1404 × ~1650).
+3. Contrast-stretch, then dither to 16 levels. Start with Floyd–Steinberg;
+   compare against blue-noise ordered dithering on the panel, since ordered
+   patterns tend to survive partial refreshes with less crawling.
+4. Pack to 4 bpp, compress with zstd, and send as a blob (a full-screen image
+   is 1.3 MB raw, typically well under 300 kB compressed).
+
+Tablet side: unpack to RGB565 greys, blit, refresh the rect with GC16.
+
+Sources: image files Claude reads, screenshots, and a `/show <path>` command.
+An image block always gets its own rect on a page; text never wraps around it.
+
+---
+
+## 11. Milestones
+
+Each ends with something you can see on the device.
+
+| # | Milestone | Demo | Needs from you |
+|---|---|---|---|
+| M0 | Toolchain and a read-only probe: static Rust binary prints framebuffer info and live pen/touch/button events mapped to screen pixels. xochitl untouched | Draw on the tablet in xochitl; coordinates scroll past in the Mac terminal | — |
+| M1 | Take the screen and give it back: launcher, test card with DU / A2 / GL16 / GC16 patches, measured latency per waveform, Home-hold exit | Test card appears; numbers printed; xochitl returns | — |
+| M2 | Host skeleton: Agent SDK session on the Ultra login, API key verified absent, streamed text and `canUseTool` on the Mac console | Ask a question in the terminal, approve a Bash call | Confirm `claude` is logged in with Ultra |
+| M3 | Protocol and static pages: host lays out a canned transcript, tablet renders it, hardware buttons page | Flip through a multi-page transcript | — |
+| M4 | Live streaming: Claude's reply appears on the tablet as it is generated; batching and ghost-cleanup policy tuned from `ack` timings | Type a prompt on the Mac, read the answer on e-ink | — |
+| M5 | Soft keys and permission prompts on the tablet | Approve, always-allow and deny tool calls by tap; Esc interrupts | — |
+| M6 | Graffiti zone and input line | Write and send a prompt with no keyboard | — |
+| M7 | Free-writing box: Send, thumbnail preview, submitted to Claude as an image | Sketch something with a note, send it, Claude answers about it | — |
+| M8 | Robustness: reconnect and session resume, sleep/wake, battery, OS-version guard, dropbear-revert check | Unplug mid-answer, replug, carry on | — |
+
+The MVP is M0–M6. M7 and M8 finish the brief. Then phase 2: images, Wi-Fi
+transport, proportional and anti-aliased text, on-device launch.
+
+---
+
+## 12. Risks
+
+| Risk | Detail | Mitigation |
+|---|---|---|
+| Refresh latency | Typical rM1 figures are ~250 ms for DU and ~450 ms or more for GC16 [expected]. Claude streams faster than the panel can show it | Batch per line, coalesce in-flight regions, adapt the batch interval from `ack` timings; pen ink and key feedback never wait on the host |
+| Ghosting | Many DU partials leave residue, worst around code blocks and dismissed modals | Per-region dirt counters, GC16 on every Nth page turn and when idle, a manual refresh gesture; tune N in M4 |
+| Text quality under DU | DU is black/white only, so streaming text is not anti-aliased | 1-bit glyphs tuned for 226 dpi; optional GL16 re-render when a block completes |
+| EPDC interface on kernel 5.4 | Mode numbers and struct layout are from libraries older than this kernel | M1 test card before anything depends on it; FBInk as a cross-check |
+| OS updates | Auto-update is off for now. When one is eventually taken it resets `/etc`, may change the kernel or EPDC behaviour, and re-enables password SSH | Static binary in `/home`; host checks OS version, `update-engine` and dropbear config on every connect |
+| CPU | One core at ≤ 996 MHz under `ondemand`; glyph rasterising, zstd and SSH share it with input handling | Glyph cache, 1-bit blits, input on its own thread with priority, measure in M3/M4; a `performance` governor is a runtime-only change to ask you about if needed |
+| RAM | 477 MB total, no swap. With xochitl stopped there is ample headroom; the framebuffer mapping is ~10.8 MB | Target under 40 MB resident; cap cached pages and images |
+| Root filesystem | 12 MB free | Nothing of ours goes on `/` |
+| Subscription auth through the SDK | Works through Claude Code's own login but the docs don't describe this case | M2 settles it early; daemon fails closed rather than falling back to an API key |
+| Plan usage limits | A long agentic session draws on the same Ultra limits as your other Claude Code use | Show usage/limit errors on the status bar |
+| Handwriting accuracy | Graffiti has a learning curve and is weak on code symbols | Per-user template training; symbol soft keys when needed; the free-writing box sidesteps recognition by sending an image |
+| USB link on the Mac | Today the USB network interface did not appear because the Mac was locked when the tablet was plugged in; macOS ignored the new interface | A small helper re-enumerates the USB device (no sudo); the daemon detects the missing interface and says what to do |
+| Being stranded outside xochitl | Renderer hang with no host | `ExecStopPost` restart, disconnected-card timeout, Home-hold exit, reboot always returns to stock |
+
+---
+
+## 13. Changes made outside the repo
+
+On the Mac:
+
+- Created `~/.ssh/id_ed25519_rm1` and `.pub`; appended a `Host rm1` block to
+  `~/.ssh/config`; the tablet's host key is in `~/.ssh/known_hosts`.
+- Installed Rust under `/Volumes/Projects/Tools/rust` (§8).
+- Re-enumerated the tablet's USB connection once so macOS would create the
+  network interface (same effect as replugging).
+
+On the tablet:
+
+- `/home/root/.ssh/authorized_keys`: the one new key.
+- `/etc/default/dropbear`: `-B` replaced by `-s` (password logins off).
+  Original saved as `/home/root/rm1cc/dropbear.orig`.
+- `/home/root/.config/remarkable/xochitl.conf`: added `AutoUpdate=false`.
+  xochitl was restarted once for this and then disabled
+  `update-engine.service` on its own.
+
+Nothing is installed on the tablet and nothing of ours starts at boot.
