@@ -184,6 +184,8 @@ fn key_name(code: u16) -> String {
 }
 
 fn main() {
+    // Die quietly if the reader goes away (for example `probe | head`).
+    unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
     let seconds: u64 = std::env::args().nth(1).and_then(|s| s.parse().ok()).unwrap_or(20);
 
     print_fb();

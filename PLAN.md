@@ -85,9 +85,30 @@ the standard i.MX EPDC ABI:
 - Flags of interest: force-monochrome (needed for A2/DU on non-binary source
   pixels) and the EPDC's own Y1/Y4 dithering.
 
-This device now runs a 5.4 kernel, newer than the one those libraries were
-written against, so M1's first job is a test card that confirms each mode
-number and measures its latency.
+**Confirmed on this device in M1** (`testcard`, 2026-12-12):
+
+- `MXCFB_SEND_UPDATE` is accepted with the 72-byte struct (`0x4048462E`);
+  `MXCFB_WAIT_FOR_UPDATE_COMPLETE` (`0xC008462F`) works.
+- Time from request to refresh complete, partial updates:
+
+  | Waveform (mode) | 960 × 170 patch | 64 × 64 patch |
+  |---|---|---|
+  | A2 (4) | 148 ms | 146 ms |
+  | DU (1) | 324 ms | ~325 ms |
+  | GC16 (2) | 865 ms | — |
+  | GC16_FAST (3) | 865 ms | — |
+  | mode 5 ("GL16") | ~3400 ms | — |
+  | GC16 full screen | ~950 ms | — |
+
+- Refresh time does not depend on region size. A2 is more than twice as fast
+  as DU, so **A2 is the candidate for ink and key feedback**, subject to how
+  its ghosting looks.
+- GC16_FAST times the same as GC16 here.
+- **Mode 5 takes over three seconds. Do not use it** until we know what the
+  panel's waveform file maps it to. The "anti-aliased re-render with GL16"
+  idea in §4 is on hold; GC16 partial is the fallback for greys.
+- Pen, touch and button mappings in `tablet/src/device.rs` were checked by
+  hand at the screen corners.
 
 ### Input
 

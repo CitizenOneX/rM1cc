@@ -1,0 +1,17 @@
+#!/bin/sh
+# Runs ON THE TABLET (deployed to /home/root/rm1cc/launch).
+# Stops xochitl, runs one of our binaries as a transient unit, and restarts
+# xochitl however that binary ends. Nothing is written to the root filesystem.
+# Usage: launch <binary> [args...]
+BIN="$1"; shift
+DIR=/home/root/rm1cc
+[ -x "$DIR/$BIN" ] || { echo "launch: no such binary: $DIR/$BIN" >&2; exit 1; }
+systemctl stop xochitl
+systemd-run --unit=rm1cc --pipe --wait --collect --quiet \
+    -p RuntimeMaxSec="${RM1CC_MAX_SEC:-0}" \
+    -p ExecStopPost='/bin/systemctl --no-block start xochitl' \
+    "$DIR/$BIN" "$@"
+RC=$?
+# Belt and braces: if the unit never started, ExecStopPost never ran.
+systemctl is-active --quiet xochitl || systemctl start xochitl
+exit $RC
