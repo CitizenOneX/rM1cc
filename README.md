@@ -116,6 +116,15 @@ renames it, on claude.ai too. It
 needs a cloud environment on the account (claude.ai/code makes one the
 first time it is used).
 
+**In a shared or cloud session, Claude is told your tablet prompts come
+from "another Claude session", not from you.** It still acts on them, but
+it may say so, and it will not take a "yes" written on the tablet as your
+approval for something it asked permission to do in conversation: give
+that from claude.ai, the phone or the terminal. (Permission prompts with
+Allow and Deny keys are not affected.) Sessions started on the tablet and
+run on the Mac are not affected either. Why:
+[docs/internals.md](docs/internals.md#shared-sessions).
+
 An entry marked **shared** is a session running on this Mac with Remote
 Control connected (one started from claude.ai or the phone through
 `claude rc`, or a terminal session with `/remote-control` on). Opening it

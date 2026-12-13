@@ -177,6 +177,14 @@ events to the rest of the host.
   `/v1/environment_providers`) and passing the note about the tablet as
   `append_system_prompt`. Nothing on the Mac records them, so their earlier
   messages are not shown.
+- **Who a prompt is from.** The service gives each event a sender class,
+  and the worker treats a prompt as the user's own words only when that
+  class is a person using one of Claude's apps (it is tied to the app and,
+  where enforced, to a signature from a trusted device). The host signs in
+  with the Claude Code login and is not such an app, so its prompts arrive
+  classed as another session's, with the cautions Claude gives those. This
+  is the service's decision about trust. The host does not try to pass as
+  one of the apps, and should not.
 - **This is not a documented interface.** The endpoints
   (`/v1/code/sessions/{id}/events` and `.../events/stream` on
   `api.anthropic.com`) are the ones Claude's own apps use. A Claude Code or

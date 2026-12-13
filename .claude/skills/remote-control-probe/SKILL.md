@@ -28,10 +28,13 @@ needs the host's packages (`npm ci` in `host/`).
   prompts, answer permission requests and archive **only in a test session
   you started**. In one of theirs, `rc.mjs kinds` (no text) is the limit
   unless they ask for more, and say afterwards what you read.
-- **Do not label prompts as another client.** Web and phone prompts carry
-  `client_platform` (`web_claude_ai`, `android`). Ours carry none. Adding
-  one of those values would be claiming to be that app: leave it to the
-  user to decide.
+- **Do not try to pass as one of Claude's apps.** The service classes each
+  event's sender (`sender_class`: `person_app`, `person_relayed`, ...) from
+  the app that sent it and, where enforced, a trusted device's signature.
+  The host's prompts are not classed as a person's, so the worker presents
+  them to Claude as "another Claude session". That is a trust decision made
+  by the service. Do not set `client_platform`, headers or anything else to
+  values the apps use (`web_claude_ai`, `android`) to change it.
 
 ## A test session
 
@@ -137,6 +140,4 @@ The same stream, with the worker in a container at Anthropic
 ## Not yet tried
 
 Drawings and images into a shared session; AskUserQuestion; `/rename`;
-rejoining after the tablet sleeps or the token is renewed; whether the
-missing `client_platform` is why the worker sometimes treats a tablet
-prompt as coming "from another session".
+rejoining after the tablet sleeps or the token is renewed.
