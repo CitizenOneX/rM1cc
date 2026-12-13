@@ -395,6 +395,8 @@ fn run(cell_w: i32) -> io::Result<&'static str> {
     // the last piece was sent.
     let mut stroke: Option<Vec<(i32, i32)>> = None;
     let mut ink_dirty: Option<Rect> = None;
+    // The last refresh queued for pen ink, which may still be under way.
+    let mut ink_marker: Option<u32> = None;
     let mut ink_flushed = Instant::now();
     // The drawing (draw mode), in screen pixels. Kept until cleared, even
     // while the panel shows something else.
@@ -623,7 +625,7 @@ fn run(cell_w: i32) -> io::Result<&'static str> {
                 ink_dirty = ink::union(ink_dirty, touched);
                 if ink_flushed.elapsed() >= INK_FLUSH {
                     if let Some(r) = ink_dirty.take() {
-                        let _ = fb.update(r, Waveform::A2, UpdateMode::Partial);
+                        ink_marker = fb.update(r, Waveform::A2, UpdateMode::Partial).ok().or(ink_marker);
                     }
                     ink_flushed = Instant::now();
                 }
@@ -636,11 +638,12 @@ fn run(cell_w: i32) -> io::Result<&'static str> {
                     pen_wrote = Instant::now();
                 }
                 if let (Some(points), Some(area)) = (finished, panel.as_ref().and_then(|p| p.ink)) {
-                    if let Some(r) = ink_dirty.take() {
-                        let _ = fb.update(r, Waveform::A2, UpdateMode::Partial);
-                    }
+                    let unshown = ink_dirty.take();
                     let g = Grid::for_renderer(&text);
                     if area.mode == InkMode::Draw {
+                        if let Some(r) = unshown {
+                            let _ = fb.update(r, Waveform::A2, UpdateMode::Partial);
+                        }
                         drawing.push(points);
                         send(&TabletMsg::Ink { strokes: drawing.len() });
                         continue;
@@ -655,6 +658,13 @@ fn run(cell_w: i32) -> io::Result<&'static str> {
                     send(&TabletMsg::Glyph { name });
                     last_stroke = Some((as_f32, zone));
                     // Rub the stroke out: just the part of the box it crossed.
+                    // Its last piece is not shown first, and the refresh of
+                    // the piece before is let finish: a refresh over one
+                    // still under way is held back where they overlap, and
+                    // the stroke would go in two steps.
+                    if let Some(m) = ink_marker.take() {
+                        let _ = fb.wait(m);
+                    }
                     let clip = ink::ink_inner(&g, &area);
                     let mut scratch = rm1cc::fb::NullSurface;
                     if let Some(r) = ink::draw_stroke(&mut scratch, &points, clip) {
