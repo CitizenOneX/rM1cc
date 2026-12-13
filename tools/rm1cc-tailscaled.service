@@ -1,0 +1,19 @@
+# Installed in /etc/systemd/system by tools/setup-tailscale.sh.
+# Tailscale on the tablet, so the Mac and the tablet can reach each other
+# away from the USB cable. The kernel has no tun device, so it runs in
+# userspace mode: incoming SSH works as usual; outgoing connections go
+# through `tailscale nc` (see the nudge script). Everything it keeps is
+# under /home/root/rm1cc/tailscale.
+[Unit]
+Description=rM1cc: Tailscale (userspace networking)
+RequiresMountsFor=/home
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+ExecStart=/home/root/rm1cc/tailscale/tailscaled --tun=userspace-networking --statedir=/home/root/rm1cc/tailscale/state --socket=/home/root/rm1cc/tailscale/tailscaled.sock --port=41641
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

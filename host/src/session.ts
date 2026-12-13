@@ -40,7 +40,7 @@ export type PermissionRequest = {
 
 export type SessionEvents = {
   /** Session is up. `credential` is the SDK's reported credential source. */
-  onReady(info: { model: string; credential: string; permissionMode: string; cwd: string }): void;
+  onReady(info: { model: string; credential: string; permissionMode: string; cwd: string; sessionId: string }): void;
   /** A piece of assistant text as it is generated. */
   onText(delta: string): void;
   /** Claude started a tool call (before any permission decision). */
@@ -52,6 +52,15 @@ export type SessionEvents = {
 };
 
 export class ApiKeyCredentialError extends Error {}
+
+/** What Claude needs to know about where its words end up. */
+const SURFACE_NOTE = `
+The user is reading this conversation on a small black-and-white e-ink tablet, usually away from the computer that runs your tools. They cannot see that computer's screen.
+- Never open anything in an application on the computer: no \`open\`, \`xdg-open\`, \`qlmanage\`, image viewers, browsers or editors, and no plotting calls that show a window (save to a file instead). Scripts and other commands run as normal.
+- To show an image, save it as a PNG or JPEG file and put it in your reply as a Markdown image on a line of its own: \`![what it shows](/absolute/path/to/file.png)\` (put the path in \`<>\` if it has spaces). The tablet shows it in pure black and white, at most about 1300 pixels wide and 950 high, so make figures simple and high-contrast: black on white, thick lines, large labels, no colour coding. Still say in a few words what it shows.
+- The user can draw with a pen; a drawing arrives as an image with their message.
+- Keep replies compact: lines are short, and wide tables or long code listings are hard to read there.
+`;
 
 export type SessionOptions = {
   cwd: string;
@@ -97,7 +106,7 @@ export class Session {
         cwd: opts.cwd,
         env,
         permissionMode: opts.permissionMode ?? "default",
-        systemPrompt: { type: "preset", preset: "claude_code" },
+        systemPrompt: { type: "preset", preset: "claude_code", append: SURFACE_NOTE },
         includePartialMessages: true,
         canUseTool,
         ...(opts.continueLast ? { continue: true } : {}),
@@ -177,6 +186,7 @@ export class Session {
               credential: msg.apiKeySource,
               permissionMode: msg.permissionMode,
               cwd: msg.cwd,
+              sessionId: msg.session_id,
             });
           }
           break;

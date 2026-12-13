@@ -8,12 +8,22 @@ const KIND_JSON = 0x4a;
 const MAX_FRAME = 16 * 1024 * 1024;
 
 /** A run of text in one style. Each code point occupies one cell. */
-export type Run = { s: string; b?: boolean; inv?: boolean; u?: boolean };
+/** `p`: prose, drawn in the proportional font (widths from the tablet's `hello`), not one cell per character. */
+export type Run = { s: string; b?: boolean; inv?: boolean; u?: boolean; p?: boolean };
 export type Line = Run[];
 
 export type Block =
   | { k: "text"; col: number; row: number; lines: Line[] }
-  | { k: "rule"; row: number };
+  | { k: "rule"; row: number }
+  /** One row of a picture: see `Bits`. */
+  | ({ k: "bits"; row: number } & Bits);
+
+/**
+ * A strip of a picture, one row tall and `w` pixels wide, starting `x`
+ * pixels from the left edge of the grid. `data` is base64 of cell_h lines
+ * of ceil(w / 8) bytes, most significant bit first; a set bit is black.
+ */
+export type Bits = { x: number; w: number; data: string };
 
 export type PageWaveform = "du" | "a2" | "gc16";
 
@@ -49,10 +59,15 @@ export type HostMsg =
 export type InkArea = { row: number; h: number; mode: "graffiti" | "draw" };
 
 /** A touch target on the content grid. */
-export type SoftKey = { id: string; label: string; col: number; row: number; w: number; h: number };
+/**
+ * `left`: the label starts at the left edge (list entries) instead of being centred.
+ * `sub`: a second, smaller line; the key is then a list entry in the prose font, and the tablet cuts both lines to fit.
+ */
+/** `icon`: a picture the tablet draws in place of the label: "pen" (free writing and drawing), "strokes" (a pen with a letter stroke: one character per stroke). */
+export type SoftKey = { id: string; label: string; col: number; row: number; w: number; h: number; left?: boolean; sub?: string; icon?: string };
 
-/** New contents for one row: runs, a rule, or (with neither) blank. */
-export type PatchRow = { row: number; line?: Line; rule?: boolean };
+/** New contents for one row: runs, a rule, a strip of a picture, or (with none) blank. */
+export type PatchRow = { row: number; line?: Line; rule?: boolean; bits?: Bits };
 
 export type TabletMsg =
   | {
@@ -69,6 +84,10 @@ export type TabletMsg =
       os?: string;
       /** Characters the font has: start0, end0, start1, end1, ... (inclusive). */
       glyphs?: number[];
+      /** The prose font: cp0, advance0, cp1, advance1, ... in pixels. */
+      prose?: number[];
+      /** Pixels a bold prose character is wider by. */
+      prose_bold?: number;
     }
   /** Sent at start and every minute. */
   | { t: "status"; battery: number; charging: boolean }

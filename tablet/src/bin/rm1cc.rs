@@ -341,6 +341,8 @@ fn send_hello(text: &TextRenderer) {
         rows: g.rows,
         os: &os,
         glyphs: &text.coverage(),
+        prose: &text.prose_advances(),
+        prose_bold: rm1cc::text::PROSE_BOLD_EXTRA,
     });
 }
 

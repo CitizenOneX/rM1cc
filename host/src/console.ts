@@ -6,6 +6,8 @@
 //   node src/console.ts [--tablet] [--continue] [--pick] [working-directory]
 //
 // --continue picks up the most recent conversation in that directory.
+// --headless: no terminal; the tablet is the only front end, and the
+// program ends when the tablet leaves (used when the tablet starts it).
 // --pick starts with a list, here and on the tablet: recent sessions on
 // this Mac to pick up, and folders to start a new one in (theirs, plus any
 // listed one per line in ~/.config/rm1cc/folders).
@@ -24,13 +26,16 @@ import * as readline from "node:readline";
 import { writeFileSync } from "node:fs";
 import { existsSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
+import { homedir } from "node:os";
 import type { PermissionMode, PermissionResult } from "@anthropic-ai/claude-agent-sdk";
 import { ApiKeyCredentialError, Session } from "./session.ts";
 import type { PermissionRequest } from "./session.ts";
 import { Panel, SOFT_ROWS } from "./panel.ts";
 import type { Choice, Prompt } from "./panel.ts";
-import { Coverage } from "./glyphs.ts";
-import { history, starts, tilde } from "./sessions.ts";
+import { Coverage, Measure } from "./glyphs.ts";
+import { history, rememberOwn, sessionFile, sessionStamp, starts, tilde } from "./sessions.ts";
+import { loadImage, pngBitmap } from "./image.ts";
+import { setPictures } from "./layout.ts";
 import { strokesToPng } from "./png.ts";
 import { Tablet } from "./tablet.ts";
 import { Transcript } from "./transcript.ts";
@@ -38,6 +43,7 @@ import { View } from "./view.ts";
 
 const argv = process.argv.slice(2);
 const useTablet = argv.includes("--tablet");
+const headless = argv.includes("--headless");
 let cwd = resolve(argv.find((a) => !a.startsWith("--")) ?? process.cwd());
 const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
 
@@ -122,7 +128,7 @@ async function askBoth(
   mine.abort(); // closes the tablet prompt if the Mac answered
   if (answer === null || "tap" in answer) {
     pendingAnswer = null;
-    const label = answer && tabletPrompt.choices.find((c) => c.id === answer.tap)?.label;
+    const label = answer && tabletPrompt.choices.find((c) => !c.heading && c.id === answer.tap)?.label.replace(/\s+/g, " ");
     say(answer ? `(tablet: ${label})` : signal.aborted ? "(request withdrawn)" : "(dismissed on the tablet)");
   }
   return answer;
@@ -225,16 +231,22 @@ async function requestPermission(req: PermissionRequest): Promise<PermissionResu
 const transcript = new Transcript(48);
 let tabletStatus = "ready";
 let view: View | null = null;
+/** The tablet has said hello at least once, so its size is known. */
+let tabletSeen = false;
 let tablet: Tablet | null = null;
 let panel: Panel | null = null;
-const MODES: PermissionMode[] = ["default", "acceptEdits", "plan"];
-let mode: PermissionMode = "default";
+const MODES: PermissionMode[] = ["auto", "default", "acceptEdits", "plan"];
+const MODE_NAMES: Partial<Record<PermissionMode, string>> = { auto: "Auto", default: "Manual", acceptEdits: "Accept edits", plan: "Plan" };
+const modeName = (m: PermissionMode = mode) => MODE_NAMES[m] ?? m;
+/** Sessions start in Auto, as Claude Code does elsewhere here; RM1CC_MODE=default (or another mode) overrides. */
+const START_MODE = (process.env.RM1CC_MODE as PermissionMode | undefined) ?? "auto";
+let mode: PermissionMode = START_MODE;
 function setMode(next: PermissionMode): void {
   if (!live) return;
   void session.setPermissionMode(next).then(
     () => {
       mode = next;
-      panel?.setModeLabel(`Mode: ${mode}`);
+      view?.invalidate();
       say(`[mode ${mode}]`);
     },
     (e) => say(`[mode change failed: ${e}]`),
@@ -246,11 +258,10 @@ let battery = "";
 function startTablet(): void {
   if (tablet) return tablet.connect();
   tablet = new Tablet();
-  view = new View(tablet, () => ({ status: tabletStatus, rows: transcript.rows(), right: battery }), "a2", SOFT_ROWS);
+  view = new View(tablet, () => ({ status: live ? `${modeName()} · ${tabletStatus}` : tabletStatus, rows: transcript.rows(), right: battery }), "a2", SOFT_ROWS);
   panel = new Panel(tablet, {
     onSoftKey: (key) => {
-      if (key === "refresh") view?.redraw();
-      else if (key === "mode") setMode(MODES[(MODES.indexOf(mode) + 1) % MODES.length]!);
+      if (key === "menu") void menu();
       else if (!panel?.dismiss() && busy) void interrupt();
     },
     onCovered: (rows) => view?.setCovered(rows),
@@ -265,15 +276,18 @@ function startTablet(): void {
       handleLine(text, png ? [png] : []);
     },
   });
-  panel.setModeLabel(`Mode: ${mode}`);
   tablet.on("message", (m) => {
     if (m.t === "hello") {
+      tabletSeen = true;
       say(`[tablet] connected: cell ${m.cell_w}x${m.cell_h} px, grid ${m.cols}x${m.rows}`);
       if (m.os && !TESTED_OS.includes(m.os)) {
         say(`[tablet] WARNING: the tablet runs OS ${m.os}; this has only been tested on ${TESTED_OS.join(", ")}. If the screen misbehaves, hold Left+Right for 2 s to leave.`);
       }
       if (m.glyphs) transcript.setCoverage(new Coverage(m.glyphs));
+      transcript.setMeasure(process.env.RM1CC_MONO ? Measure.cells() : new Measure(m.cell_w, m.prose, m.prose_bold));
       transcript.setWidth(m.cols);
+      cell = { w: m.cell_w, h: m.cell_h, cols: m.cols };
+      setPictures({ rowH: m.cell_h, load: (src, maxW) => loadImage(imagePath(src), maxW, PICTURE_ROWS * m.cell_h) });
       view?.invalidate();
     } else if (m.t === "status") {
       // Shown only when it matters: the bar is short.
@@ -285,7 +299,11 @@ function startTablet(): void {
     } else if (m.t === "log") say(`[tablet log] ${m.msg}`);
   });
   tablet.on("down", (why) => say(`[tablet] link lost (${why}); retrying. The conversation carries on here.`));
-  tablet.on("close", (why) => say(`[tablet closed] ${why}. Type /tablet to connect again.`));
+  tablet.on("close", (why) => {
+    say(`[tablet closed] ${why}.${headless ? "" : " Type /tablet to connect again."}`);
+    // With no terminal there is nobody left to talk to.
+    if (headless) live ? session.close() : process.exit(0);
+  });
 }
 if (useTablet) startTablet();
 const setStatus = (text: string) => {
@@ -294,6 +312,33 @@ const setStatus = (text: string) => {
 };
 
 let busy = false;
+/** Claude started or stopped working: the Stop key comes and goes with it. */
+function setBusy(next: boolean): void {
+  busy = next;
+  panel?.setBusy(next);
+}
+
+let menuOpen = false;
+/** The `...` key: the things that are rarely wanted. */
+async function menu(): Promise<void> {
+  // Not over a question that is waiting: opening the menu would dismiss it.
+  if (menuOpen) return void panel?.dismiss(); // a second tap closes it
+  if (!panel || panel.promptOpen || panel.writing) return;
+  menuOpen = true;
+  const choice = await panel.choose({
+    title: "Options",
+    layout: "stack",
+    body: "",
+    choices: [
+      { id: "refresh", label: "Refresh the screen" },
+      ...(live ? [{ id: "", label: "Permission mode", heading: true }, ...MODES.map((m) => ({ id: `mode:${m}`, label: m === mode ? `${modeName(m)} (in use)` : modeName(m) }))] : []),
+      { id: "close", label: "Close" },
+    ],
+  });
+  menuOpen = false;
+  if (choice === "refresh") view?.redraw();
+  else if (choice?.startsWith("mode:")) setMode(choice.slice(5) as PermissionMode);
+}
 /** Prompts sent whose turns have not ended: one sent mid-turn runs as a turn of its own. */
 let outstanding = 0;
 /** The permission request or question being answered; the next one waits for it. */
@@ -328,47 +373,139 @@ rl.on("SIGINT", () => {
   say("[interrupting; Ctrl+C again to quit]");
   void interrupt();
 });
-rl.on("close", () => (live ? session.close() : process.exit(0)));
+if (!headless) rl.on("close", () => (live ? session.close() : process.exit(0)));
 
 let resume: string | undefined;
-if (argv.includes("--pick")) {
-  const chosen = await pickStart();
-  cwd = chosen.cwd;
-  resume = chosen.resume;
-  if (resume) {
-    // Show where it left off.
-    for (const m of await history(resume, cwd).catch(() => [])) {
-      if (m.role === "user") transcript.addUser(m.text);
-      else {
-        transcript.appendAssistant(m.text);
-        transcript.endAssistant();
-      }
+
+/** The tallest a picture from Claude is shown, and a drawing of the user's, in rows. */
+const PICTURE_ROWS = 16;
+const DRAWING_ROWS = 6;
+/** The tablet's text cell and grid width, once it has said hello. */
+let cell: { w: number; h: number; cols: number } | null = null;
+
+/** Where an image named in a reply is on this computer ("" for one on the web). */
+function imagePath(src: string): string {
+  if (/^https?:/i.test(src)) return "";
+  let path = src.replace(/^file:\/\//, "");
+  try {
+    path = decodeURIComponent(path);
+  } catch {
+    // Not percent-encoded after all.
+  }
+  return path.startsWith("~/") ? join(homedir(), path.slice(2)) : resolve(cwd, path);
+}
+
+/** A prompt in the transcript, with any drawings sent with it shown beneath. */
+function addUser(text: string, drawings: Buffer[]): void {
+  const c = cell;
+  const shown = c ? drawings.map((png) => pngBitmap(png, (c.cols - 2) * c.w, DRAWING_ROWS * c.h, true)) : [];
+  const missing = drawings.length - shown.filter(Boolean).length;
+  transcript.addUser(missing > 0 ? `${text}${text ? " " : ""}[drawing]` : text);
+  for (const bm of shown) if (bm) transcript.addPicture(bm);
+}
+
+/** Put the end of a stored conversation on the page. */
+async function showHistory(id: string, dir: string): Promise<void> {
+  const messages = await history(id, dir).catch(() => []);
+  transcript.clear();
+  for (const m of messages) {
+    if (m.role === "user") addUser(m.text, m.images);
+    else {
+      transcript.appendAssistant(m.text);
+      transcript.endAssistant();
     }
+  }
+}
+
+/**
+ * Show a session that something else may be writing to, keeping up with it
+ * as it grows, without touching it. Resolves when the user takes it over
+ * (true) or goes back to the list (false).
+ */
+async function follow(id: string, dir: string): Promise<boolean> {
+  tabletStatus = "following (read-only)";
+  await showHistory(id, dir);
+  (view as View | null)?.showLatest();
+  const file = sessionFile(id);
+  let stamp = file ? sessionStamp(file) : "";
+  let busyReading = false;
+  const timer = setInterval(() => {
+    if (!file || busyReading || sessionStamp(file) === stamp) return;
+    stamp = sessionStamp(file);
+    busyReading = true;
+    void showHistory(id, dir).finally(() => {
+      busyReading = false;
+      (view as View | null)?.invalidate();
+    });
+  }, 1500);
+  say("\nFollowing this session read-only. It updates as the other client works.");
+  const answer = await askBoth(
+    "t = take over (only if nothing else is using it), b = back to the list> ",
+    {
+      title: "Following, read-only",
+      body: "Take over only if no other client is using this session.",
+      choices: [
+        { id: "b", label: "Back to list" },
+        { id: "t", label: "Take over" },
+      ],
+      layout: "row",
+    },
+    new AbortController().signal,
+  );
+  clearInterval(timer);
+  const choice = answer === null ? "b" : "tap" in answer ? answer.tap : answer.line.trim().toLowerCase();
+  return choice === "t";
+}
+
+if (argv.includes("--pick")) {
+  for (;;) {
+    const chosen = await pickStart();
+    cwd = chosen.cwd;
+    resume = chosen.resume;
+    if (!resume) break;
+    if (chosen.ours) {
+      await showHistory(resume, cwd); // show where it left off
+      break;
+    }
+    if (await follow(resume, cwd)) {
+      rememberOwn(resume);
+      break;
+    }
+    transcript.clear();
   }
   tabletStatus = "ready";
   (view as View | null)?.showLatest();
 }
 
 /** Ask, here and on the tablet, which session to pick up or where to start one. */
-async function pickStart(): Promise<{ cwd: string; resume?: string }> {
+async function pickStart(): Promise<{ cwd: string; resume?: string; ours?: boolean }> {
   tabletStatus = "choose a session";
   // The tablet's list needs its size; do not wait for ever for a tablet that is not there.
-  if (tablet) await Promise.race([tablet.hello().catch(() => {}), new Promise((r) => setTimeout(r, 20_000))]);
+  if (tablet && !tabletSeen) await Promise.race([tablet.hello().catch(() => {}), new Promise((r) => setTimeout(r, 20_000))]);
   const never = new AbortController().signal;
   for (;;) {
-    const list = await starts(46);
-    say("\nPick up a session, or start a new one:");
-    list.forEach((e, i) => say(`  ${i + 1}. ${e.resume ? e.label : `+ new in ${tilde(e.cwd)}`}`));
-    const choices: Choice[] = list.map((e, i) => ({ id: String(i + 1), label: e.label }));
+    const list = await starts();
+    const firstFolder = list.findIndex((e) => !e.resume);
+    const NEW = "Start a new session in";
+    const choices: Choice[] = [];
+    if (firstFolder !== 0) say("\nPick up a session:");
+    list.forEach((e, i) => {
+      if (i === firstFolder) {
+        say(`${NEW}:`);
+        if (i > 0) choices.push({ id: "", label: NEW, heading: true });
+      }
+      say(`  ${i + 1}. ${e.plain}`);
+      choices.push({ id: String(i + 1), label: e.label, sub: e.sub, left: true });
+    });
     const answer = await askBoth(
       "number, or a folder for a new session> ",
-      { title: "Start", body: "Pick up a session (>) or start a new one (+).", choices, layout: "stack" },
+      { title: firstFolder === 0 ? NEW : "Pick up a session", body: "", choices, layout: "stack" },
       never,
     );
     if (answer === null) continue; // dismissed on the tablet: ask again
     const text = "tap" in answer ? answer.tap : answer.line.trim();
     const entry = /^\d+$/.test(text) ? list[Number(text) - 1] : undefined;
-    if (entry) return { cwd: entry.cwd, resume: entry.resume };
+    if (entry) return { cwd: entry.cwd, resume: entry.resume, ours: entry.ours };
     const folder = resolve(text.replace(/^~(?=$|\/)/, process.env.HOME ?? "~"));
     if (text !== "" && existsSync(folder)) return { cwd: folder };
     say(`[not a number on the list or a folder that exists: ${text}]`);
@@ -377,11 +514,13 @@ async function pickStart(): Promise<{ cwd: string; resume?: string }> {
 const session = new Session({
   cwd,
   continueLast: argv.includes("--continue"),
+  permissionMode: START_MODE,
   resume,
   events: {
     onReady: (i) => {
       mode = i.permissionMode as PermissionMode;
-      panel?.setModeLabel(`Mode: ${mode}`);
+      view?.invalidate();
+      rememberOwn(i.sessionId);
       say(`[ready] model=${i.model} credential=${i.credential} mode=${i.permissionMode} cwd=${i.cwd}`);
     },
     onText: (delta) => {
@@ -398,7 +537,7 @@ const session = new Session({
     },
     onTurnEnd: (i) => {
       outstanding = Math.max(0, outstanding - 1);
-      busy = outstanding > 0;
+      setBusy(outstanding > 0);
       transcript.endAssistant();
       const how = i.ok ? "ready" : interrupting ? "interrupted" : `stopped: ${i.detail}`;
       interrupting = false;
@@ -441,13 +580,19 @@ function handleLine(text: string, images: Buffer[] = []): void {
   }
   if (text.startsWith("/")) return say(`[unknown command ${text.split(" ")[0]}; commands: /mode /stop /tablet /quit]`);
   outstanding++;
-  busy = true;
-  transcript.addUser(images.length > 0 ? `${text}${text ? " " : ""}[drawing]` : text);
+  setBusy(true);
+  addUser(text, images);
   tabletStatus = "working…";
   view?.showLatest();
   session.send(text, images);
 }
 live = true;
+{
+  const p = panel as Panel | null;
+  p?.setLive(true);
+  // A new conversation starts with something to say: open the writing panel.
+  if (!resume && !p?.writing) p?.toggleWriter();
+}
 say(`rm1cc console. cwd=${cwd}. Type a prompt; /quit or Ctrl+C to exit.`);
 try {
   await session.run();

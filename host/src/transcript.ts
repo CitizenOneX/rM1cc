@@ -3,7 +3,9 @@
 // Finished items are laid out once and cached; only the item still being
 // streamed is laid out again as text arrives.
 
+import { Measure } from "./glyphs.ts";
 import type { Coverage } from "./glyphs.ts";
+import type { Bitmap } from "./image.ts";
 import { markdownRows, transcriptRows } from "./layout.ts";
 import type { Item, Row } from "./layout.ts";
 
@@ -51,6 +53,7 @@ export class Transcript {
   #entries: Entry[] = [];
   #width: number;
   #coverage: Coverage | null = null;
+  #measure = Measure.cells();
 
   constructor(width: number) {
     this.#width = width;
@@ -62,6 +65,12 @@ export class Transcript {
     for (const e of this.#entries) e.rows = undefined;
   }
 
+  /** How wide the tablet draws things (its prose font, if it has one). */
+  setMeasure(measure: Measure): void {
+    this.#measure = measure;
+    for (const e of this.#entries) e.rows = undefined;
+  }
+
   /** Change the grid width; everything is laid out again on demand. */
   setWidth(width: number): void {
     if (width === this.#width) return;
@@ -69,9 +78,20 @@ export class Transcript {
     for (const e of this.#entries) e.rows = undefined;
   }
 
+  /** Forget everything (to show a different conversation). */
+  clear(): void {
+    this.#entries = [];
+  }
+
   addUser(text: string): void {
     this.#finishOpen();
     this.#entries.push({ item: { role: "user", markdown: text }, done: true });
+  }
+
+  /** A drawing sent with the prompt just added; `alt` stands for it where pictures cannot be shown. */
+  addPicture(bitmap: Bitmap, alt = "drawing"): void {
+    this.#finishOpen();
+    this.#entries.push({ item: { role: "picture", markdown: alt, bitmap }, done: true });
   }
 
   /** A one-line note such as a tool call, shown between pieces of the reply. */
@@ -112,12 +132,12 @@ export class Transcript {
         const tidy = (s: string) => this.#coverage?.tidy(s) ?? s;
         e.rows =
           e.item.role === "assistant"
-            ? markdownRows(tidy(e.done ? e.item.markdown : closeDangling(e.item.markdown)), this.#width)
-            : transcriptRows([{ ...e.item, markdown: tidy(e.item.markdown) }], this.#width);
+            ? markdownRows(tidy(e.done ? e.item.markdown : closeDangling(e.item.markdown)), this.#width, this.#measure)
+            : transcriptRows([{ ...e.item, markdown: tidy(e.item.markdown) } as Item], this.#width, this.#measure);
       }
       if (e.rows.length === 0) continue;
       // Consecutive notes stack tightly; everything else gets a blank row.
-      const tight = prev?.item.role === "note" && e.item.role === "note";
+      const tight = (prev?.item.role === "note" && e.item.role === "note") || e.item.role === "picture";
       if (out.length > 0 && !tight) out.push({ line: [] });
       out.push(...e.rows);
       prev = e;

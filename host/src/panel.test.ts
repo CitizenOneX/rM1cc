@@ -31,18 +31,22 @@ test("wrap breaks at spaces and splits long words", () => {
 });
 
 test("soft keys fill the bottom rows; a prompt stacks above them", () => {
-  const idle = layoutPanel(48, 29, "Mode: default", null);
+  const idle = layoutPanel(48, 29, "idle", null);
   assert.equal(idle.top_row, 27);
-  assert.deepEqual(idle.keys.map((k) => [k.id, k.col, k.w]), [["esc", 0, 9], ["mode", 9, 21], ["refresh", 30, 9], ["write", 39, 9]]);
+  assert.deepEqual(idle.keys.map((k) => [k.id, k.col, k.w]), [["write", 6, 36], ["menu", 42, 6]]);
+  // Before there is a session (the start list), there are no keys to tap.
+  assert.deepEqual(layoutPanel(48, 29, "none", null).keys, []);
+  // Stop appears while Claude works, and Input stays where it was.
+  assert.deepEqual(layoutPanel(48, 29, "busy", null).keys.map((k) => [k.id, k.label, k.col, k.w]), [["esc", "Stop", 0, 6], ["write", "Input", 6, 36], ["menu", "...", 42, 6]]);
 
   const spec = { title: "Allow Bash?", body: "$ ls", layout: "row" as const, choices: [{ id: "1", label: "1 Allow once" }, { id: "3", label: "3 Deny" }] };
-  const p = layoutPanel(48, 29, "Mode: default", { spec, seq: 7 });
+  const p = layoutPanel(48, 29, "idle", { spec, seq: 7 });
   // rule + title + 1 body line + 3 key rows above the soft keys
   assert.equal(p.top_row, 27 - 6);
-  assert.deepEqual(p.keys.slice(4).map((k) => [k.id, k.col, k.row, k.w, k.h]), [["p7:1", 0, 24, 24, 3], ["p7:3", 24, 24, 24, 3]]);
+  assert.deepEqual(p.keys.slice(2).map((k) => [k.id, k.col, k.row, k.w, k.h]), [["p7:1", 0, 24, 24, 3], ["p7:3", 24, 24, 24, 3]]);
   for (const k of p.keys) assert.ok(k.col >= 0 && k.col + k.w <= 48 && k.row >= p.top_row && k.row + k.h <= 29);
 
-  const long = layoutPanel(48, 29, "m", { spec: { ...spec, body: "word ".repeat(400) }, seq: 1 });
+  const long = layoutPanel(48, 29, "idle", { spec: { ...spec, body: "word ".repeat(400) }, seq: 1 });
   assert.ok(long.top_row >= 29 / 3, "a long body must leave room for the transcript");
 });
 
@@ -51,6 +55,7 @@ test("taps answer the open prompt; stale taps and dismissals do not", async () =
   const soft: string[] = [];
   const covered: number[] = [];
   const panel = new Panel(t, { onSoftKey: (k) => soft.push(k), onCovered: (n) => covered.push(n), onSubmit: () => {} });
+  panel.setLive(true);
   t.hello();
   const spec = { title: "T", body: "b", layout: "row" as const, choices: [{ id: "1", label: "one" }, { id: "3", label: "three" }] };
   const first = panel.choose(spec);
@@ -64,11 +69,12 @@ test("taps answer the open prompt; stale taps and dismissals do not", async () =
   assert.deepEqual(covered, [0, 6, 0]);
   // The reference card hides the whole page; closing it uncovers only after the tablet is told.
   t.emit("message", { t: "tap", key: "write" });
+  t.emit("message", { t: "tap", key: "w:abc" });
   t.emit("message", { t: "tap", key: "w:help" });
   assert.equal((t.sent.at(-1) as { card?: boolean }).card, true);
   t.emit("message", { t: "tap", key: "w:help" });
   t.emit("message", { t: "tap", key: "w:close" });
-  assert.deepEqual(covered, [0, 6, 0, 11, 27, 11, 0]);
+  assert.deepEqual(covered, [0, 6, 0, 18, 11, 27, 11, 0]);
 
   const second = panel.choose(spec);
   t.emit("message", { t: "tap", key: "p1:1" }); // the old prompt's key
@@ -122,7 +128,8 @@ test("the writing panel: keys under the box, symbols replace the box", () => {
 
   const sym = layoutWriter(48, 29, { mode: "sym", draft: { text: "", shift: 0 }, strokes: 0 });
   assert.equal(sym.ink, undefined);
-  assert.equal(sym.keys.filter((k) => k.id.startsWith("s:")).length, 32);
+  assert.equal(sym.keys.filter((k) => k.id.startsWith("s:")).length, 42);
+  assert.deepEqual(sym.keys.filter((k) => k.id.startsWith("s:")).slice(0, 10).map((k) => k.label).join(""), "1234567890");
   const draw = layoutWriter(48, 29, { mode: "draw", draft: { text: "", shift: 0 }, strokes: 2 });
   assert.deepEqual(draw.ink, { row: 13, h: 14, mode: "draw" });
   for (const l of [abc, sym, draw]) {
@@ -133,11 +140,12 @@ test("the writing panel: keys under the box, symbols replace the box", () => {
 test("writing on the tablet: strokes, a symbol key, then Send", () => {
   const t = fake();
   const sent: [string, number[][] | null][] = [];
-  new Panel(t, { onSoftKey: () => {}, onCovered: () => {}, onSubmit: (text, strokes) => sent.push([text, strokes]) });
+  new Panel(t, { onSoftKey: () => {}, onCovered: () => {}, onSubmit: (text, strokes) => sent.push([text, strokes]) }).setLive(true);
   t.hello();
   const say = (m: object) => t.emit("message", m);
   say({ t: "glyph", name: "h" }); // panel closed: ignored
   say({ t: "key", key: "home" });
+  say({ t: "tap", key: "w:abc" });
   for (const name of ["shift", "h", "i"]) say({ t: "glyph", name });
   const rows = t.sent.at(-1)!;
   assert.ok(rows.t === "panel_rows");
@@ -149,8 +157,8 @@ test("writing on the tablet: strokes, a symbol key, then Send", () => {
   assert.equal(t.sent.at(-1)!.t, "panel");
 
   // With a drawing, Send first asks the tablet for the strokes.
-  say({ t: "tap", key: "write" });
-  say({ t: "tap", key: "w:draw" });
+  say({ t: "tap", key: "write" }); // opens ready for drawing
+  assert.equal((t.sent.at(-1) as Extract<HostMsg, { t: "panel" }>).ink?.mode, "draw");
   say({ t: "ink", strokes: 1 });
   say({ t: "tap", key: "w:send" });
   assert.deepEqual(t.sent.at(-1), { t: "ink", op: "fetch" });
@@ -174,7 +182,7 @@ test("strokes become a cropped PNG", () => {
 
 test("Fix: the last stroke is corrected and taught", () => {
   const t = fake();
-  new Panel(t, { onSoftKey: () => {}, onCovered: () => {}, onSubmit: () => {} });
+  new Panel(t, { onSoftKey: () => {}, onCovered: () => {}, onSubmit: () => {} }).setLive(true);
   t.hello();
   const say = (m: object) => t.emit("message", m);
   const lastPanel = () => t.sent.filter((m) => m.t === "panel").at(-1) as Extract<HostMsg, { t: "panel" }>;
@@ -205,6 +213,7 @@ test("compose: a written answer, with the prompt being drafted put aside", async
   const t = fake();
   const sent: string[] = [];
   const panel = new Panel(t, { onSoftKey: () => {}, onCovered: () => {}, onSubmit: (text) => sent.push(text) });
+  panel.setLive(true);
   t.hello();
   const say = (m: object) => t.emit("message", m);
   say({ t: "tap", key: "write" });
@@ -230,6 +239,7 @@ test("compose: a written answer, with the prompt being drafted put aside", async
 test("Fix is only offered for the stroke that last changed the text", async () => {
   const t = fake();
   const p = new Panel(t, { onSoftKey: () => {}, onCovered: () => {}, onSubmit: () => {} });
+  p.setLive(true);
   t.hello();
   const say = (m: object) => t.emit("message", m);
   const lastPanel = () => t.sent.filter((m) => m.t === "panel").at(-1) as Extract<HostMsg, { t: "panel" }>;
@@ -251,6 +261,7 @@ test("Fix is only offered for the stroke that last changed the text", async () =
 test("a prompt: Write and Home wait, and a withdrawn request is not shown", async () => {
   const t = fake();
   const p = new Panel(t, { onSoftKey: () => {}, onCovered: () => {}, onSubmit: () => {} });
+  p.setLive(true);
   t.hello();
   const spec = { title: "Allow Bash?", body: "$ ls", layout: "row" as const, choices: [{ id: "1", label: "Allow" }] };
   const gone = new AbortController();

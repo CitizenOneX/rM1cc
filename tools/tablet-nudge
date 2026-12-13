@@ -1,0 +1,30 @@
+#!/bin/sh
+# Runs ON THE TABLET (deployed to /home/root/rm1cc/nudge): asks the Mac to
+# start a session with this tablet. The Mac then connects back and takes the
+# screen. The tablet's key can do nothing else on the Mac.
+#
+# /home/root/rm1cc/mac.conf sets:
+#   MAC_USER   the account on the Mac
+#   MAC_ADDRS  addresses to try in order; "ts:NAME" goes through Tailscale
+DIR=/home/root/rm1cc
+. "$DIR/mac.conf" || exit 2
+KEY=/home/root/.ssh/id_rm1cc
+for addr in $MAC_ADDRS; do
+    case "$addr" in
+    ts:*)
+        [ -x "$DIR/tailscale/tailscale" ] || continue
+        name="${addr#ts:}"
+        out=$(timeout 15 dbclient -T -y -i "$KEY" -J "$DIR/tailscale/tailscale --socket=$DIR/tailscale/tailscaled.sock nc $name 22" "$MAC_USER@$name" 2>&1) ;;
+    *)
+        # Quick check first: dbclient has no connect timeout of its own.
+        # (BusyBox nc: no -z or -w, so read the server's greeting instead.)
+        echo | timeout 4 nc "$addr" 22 2>/dev/null | grep -q "^SSH-" || continue
+        out=$(timeout 15 dbclient -T -y -i "$KEY" "$MAC_USER@$addr" 2>&1) ;;
+    esac
+    case "$out" in
+    *started* | *"already running"*) echo "$addr: $out" | tail -n 1; exit 0 ;;
+    esac
+    echo "$addr: $out" >&2
+done
+echo "could not reach the Mac" >&2
+exit 1

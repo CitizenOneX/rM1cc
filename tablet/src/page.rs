@@ -2,7 +2,9 @@
 
 use crate::device::{SCREEN_H, SCREEN_W};
 use crate::fb::{Rect, Surface, BLACK, WHITE};
-use crate::proto::{Block, PatchRow, Run, SoftKey};
+use crate::graffiti::Recogniser;
+use std::sync::OnceLock;
+use crate::proto::{base64, Bits, Block, PatchRow, Run, SoftKey};
 use crate::text::{Style, TextRenderer};
 
 /// Where things go on the screen for a given cell size.
@@ -68,16 +70,26 @@ fn draw_line<S: Surface>(s: &mut S, t: &mut TextRenderer, g: &Grid, col: i32, ro
     if !(0..g.rows).contains(&row) {
         return;
     }
-    let mut c = col;
+    // Runs follow one another by pixel: fixed-width ones a cell per
+    // character, prose ones as wide as their letters.
+    let max_x = g.margin_x + g.cols * g.cell_w;
+    let y = g.content_top + row * g.cell_h;
+    let mut x = g.margin_x + col * g.cell_w;
+    t.set_in_row(true);
     for run in line {
-        let room = (g.cols - c).max(0) as usize;
+        let style = Style { bold: run.b, inverse: run.inv, underline: run.u };
+        if run.p {
+            x += t.draw_prose(s, x, y, &run.s, style, max_x);
+            continue;
+        }
+        let room = ((max_x - x) / g.cell_w).max(0) as usize;
         if room == 0 {
             break;
         }
         let text = truncate(&run.s, room);
-        let style = Style { bold: run.b, inverse: run.inv, underline: run.u };
-        c += t.draw(s, g.margin_x + c * g.cell_w, g.content_top + row * g.cell_h, &text, style, antialias);
+        x += t.draw(s, x, y, &text, style, antialias) * g.cell_w;
     }
+    t.set_in_row(false);
 }
 
 fn draw_rule<S: Surface>(s: &mut S, g: &Grid, row: i32) {
@@ -85,6 +97,24 @@ fn draw_rule<S: Surface>(s: &mut S, g: &Grid, row: i32) {
         let thick = (g.cell_w / 9).max(2);
         let y = g.content_top + row * g.cell_h + (g.cell_h - thick) / 2;
         s.fill(Rect::new(g.margin_x, y, g.cols * g.cell_w, thick), BLACK);
+    }
+}
+
+/// One row of a picture: black where a bit is set, nothing elsewhere.
+fn draw_bits<S: Surface>(s: &mut S, g: &Grid, row: i32, bits: &Bits) {
+    if !(0..g.rows).contains(&row) || bits.w <= 0 {
+        return;
+    }
+    let data = base64(&bits.data);
+    let stride = (bits.w as usize + 7) / 8;
+    let (left, top) = (g.margin_x + bits.x.max(0), g.content_top + row * g.cell_h);
+    let w = bits.w.min(g.margin_x + g.cols * g.cell_w - left);
+    for (y, line) in data.chunks(stride).take(g.cell_h as usize).enumerate() {
+        for x in 0..w {
+            if line.get(x as usize / 8).is_some_and(|b| b & (0x80 >> (x % 8)) != 0) {
+                s.set(left + x, top + y as i32, BLACK);
+            }
+        }
     }
 }
 
@@ -104,6 +134,7 @@ fn draw_blocks_over<S: Surface>(s: &mut S, t: &mut TextRenderer, g: &Grid, block
                 }
             }
             Block::Rule { row } => draw_rule(s, &g, *row),
+            Block::Bits { row, bits } => draw_bits(s, &g, *row, bits),
         }
     }
 }
@@ -120,6 +151,61 @@ pub fn key_rect(g: &Grid, key: &SoftKey) -> Rect {
     Rect::new(g.margin_x + key.col * g.cell_w, g.content_top + key.row * g.cell_h, key.w * g.cell_w, key.h * g.cell_h)
 }
 
+/// A line `thick` pixels wide through `points`, which are in units of `k` pixels from (ox, oy).
+fn polyline<S: Surface>(s: &mut S, points: &[(i32, i32)], ox: i32, oy: i32, k: i32, thick: i32, colour: u16) {
+    for pair in points.windows(2) {
+        let ((ax, ay), (bx, by)) = ((pair[0].0 * k, pair[0].1 * k), (pair[1].0 * k, pair[1].1 * k));
+        let steps = (bx - ax).abs().max((by - ay).abs()).max(1);
+        for i in 0..=steps {
+            let (x, y) = (ax + (bx - ax) * i / steps, ay + (by - ay) * i / steps);
+            s.fill(Rect::new(ox + x - thick / 2, oy + y - thick / 2, thick, thick), colour);
+        }
+    }
+}
+
+/// A pencil, point down and to the left, in a box 24 units square.
+const PENCIL: [&[(i32, i32)]; 3] = [
+    &[(3, 21), (6, 14), (16, 4), (20, 8), (10, 18), (3, 21)],
+    &[(6, 14), (10, 18)],
+    &[(13, 7), (17, 11)],
+];
+/// The stroke for "g" exactly as the Help card shows it, in a unit box.
+fn letter_stroke() -> &'static [(f32, f32)] {
+    static G: OnceLock<Vec<(f32, f32)>> = OnceLock::new();
+    G.get_or_init(|| {
+        let r = Recogniser::builtin();
+        r.templates.iter().find(|t| t.name == "g").map(|t| t.path.clone()).unwrap_or_default()
+    })
+}
+
+/// Draw the icon `name` centred in `r`, `k` pixels to the unit. False if there is no such icon.
+fn draw_icon<S: Surface>(s: &mut S, name: &str, r: Rect, k: i32, colour: u16) -> bool {
+    let k = k.max(1);
+    let thick = k + 1;
+    // "strokes": the pencil, then the letter stroke with a square where it starts.
+    let (gap, letter) = (6, 18);
+    let units = match name {
+        "pen" => 24,
+        "strokes" => 24 + gap + letter,
+        _ => return false,
+    };
+    let (ox, oy) = (r.x + (r.w - units * k) / 2, r.y + (r.h - 24 * k) / 2);
+    for part in PENCIL {
+        polyline(s, part, ox, oy, k, thick, colour);
+    }
+    if name == "strokes" {
+        let size = (letter * k) as f32;
+        let (lx, ly) = ((ox + (24 + gap) * k) as f32, (oy + 3 * k) as f32);
+        let points: Vec<(i32, i32)> = letter_stroke().iter().map(|p| ((lx + p.0 * size) as i32, (ly + p.1 * size) as i32)).collect();
+        polyline(s, &points, 0, 0, 1, thick, colour);
+        if let Some(&(sx, sy)) = points.first() {
+            let dot = 3 * thick + 1;
+            s.fill(Rect::new(sx - dot / 2, sy - dot / 2, dot, dot), colour);
+        }
+    }
+    true
+}
+
 /// A bordered box with a centred bold label; filled black while pressed.
 pub fn draw_key<S: Surface>(s: &mut S, t: &mut TextRenderer, key: &SoftKey, pressed: bool) {
     let g = Grid::for_renderer(t);
@@ -131,10 +217,26 @@ pub fn draw_key<S: Surface>(s: &mut S, t: &mut TextRenderer, key: &SoftKey, pres
     if !pressed {
         s.fill(Rect::new(outer.x + border, outer.y + border, outer.w - 2 * border, outer.h - 2 * border), WHITE);
     }
-    let label = truncate(&key.label, (key.w - 1).max(0) as usize);
+    if let Some(sub) = &key.sub {
+        // Two lines of prose: the name, and smaller beneath it the detail.
+        let (x, max_x) = (r.x + g.cell_w, r.x + r.w - g.cell_w);
+        let top = r.y + (r.h - g.cell_h - t.small_h()) / 2;
+        let name = Style { bold: true, inverse: pressed, underline: false };
+        let label = t.fit_prose(&key.label, true, false, max_x - x);
+        t.draw_prose_sized(s, x, top, &label, name, max_x, false);
+        let detail = Style { bold: false, inverse: pressed, underline: false };
+        let sub = t.fit_prose(sub, false, true, max_x - x);
+        t.draw_prose_sized(s, x, top + g.cell_h, &sub, detail, max_x, true);
+        return;
+    }
+    if key.icon.as_deref().is_some_and(|name| draw_icon(s, name, r, g.cell_h / 20, if pressed { WHITE } else { BLACK })) {
+        return;
+    }
+    let label = truncate(&key.label, (key.w - if key.left { 2 } else { 1 }).max(0) as usize);
     let cells = label.chars().count() as i32;
     let style = Style { bold: true, inverse: pressed, underline: false };
-    t.draw(s, r.x + (r.w - cells * g.cell_w) / 2, r.y + (r.h - g.cell_h) / 2, &label, style, false);
+    let x = if key.left { r.x + g.cell_w } else { r.x + (r.w - cells * g.cell_w) / 2 };
+    t.draw(s, x, r.y + (r.h - g.cell_h) / 2, &label, style, false);
 }
 
 /// Draw the panel's text and keys over whatever is there (the caller
@@ -159,6 +261,8 @@ pub fn draw_patch<S: Surface>(s: &mut S, t: &mut TextRenderer, rows: &[PatchRow]
         s.fill(Rect::new(0, y, SCREEN_W, g.cell_h), WHITE);
         if pr.rule {
             draw_rule(s, &g, pr.row);
+        } else if let Some(bits) = &pr.bits {
+            draw_bits(s, &g, pr.row, bits);
         } else {
             draw_line(s, t, &g, 0, pr.row, &pr.line, antialias);
         }
@@ -178,10 +282,10 @@ mod tests {
         let mut t = TextRenderer::new(28);
         let g = Grid::for_renderer(&t);
         let mut s = MemSurface::new();
-        let run = |text: &str| Run { s: text.into(), b: false, inv: false, u: false };
+        let run = |text: &str| Run { s: text.into(), b: false, inv: false, u: false, p: false };
         let rows = [
-            PatchRow { row: 2, line: vec![run("hello")], rule: false },
-            PatchRow { row: 3, line: vec![], rule: true },
+            PatchRow { row: 2, line: vec![run("hello")], rule: false, bits: None },
+            PatchRow { row: 3, line: vec![], rule: true, bits: None },
         ];
         let rect = draw_patch(&mut s, &mut t, &rows, false).unwrap();
         assert_eq!(rect, Rect::new(0, g.content_top + 2 * g.cell_h, SCREEN_W, 2 * g.cell_h));
@@ -192,14 +296,28 @@ mod tests {
                 }
             }
         }
-        assert_eq!(draw_patch(&mut s, &mut t, &[PatchRow { row: 999, line: vec![], rule: false }], false), None);
+        assert_eq!(draw_patch(&mut s, &mut t, &[PatchRow { row: 999, line: vec![], rule: false, bits: None }], false), None);
+    }
+
+    #[test]
+    fn picture_strips_draw_set_bits_inside_their_row() {
+        let mut t = TextRenderer::new(28);
+        let g = Grid::for_renderer(&t);
+        let mut s = MemSurface::new();
+        // Two lines of 10 pixels: 1000000001, then 0100000000; x offset 5.
+        let bits = Bits { x: 5, w: 10, data: "gEBAAA==".into() };
+        draw_patch(&mut s, &mut t, &[PatchRow { row: 1, line: vec![], rule: false, bits: Some(bits) }], false).unwrap();
+        let (left, top) = (g.margin_x + 5, g.content_top + g.cell_h);
+        let ink: Vec<(i32, i32)> =
+            (0..SCREEN_H).flat_map(|y| (0..SCREEN_W).map(move |x| (x, y))).filter(|&(x, y)| s.get(x, y) != WHITE).collect();
+        assert_eq!(ink, vec![(left, top), (left + 9, top), (left + 1, top + 1)]);
     }
 
     #[test]
     fn keys_draw_inside_their_rect_and_invert_when_pressed() {
         let mut t = TextRenderer::new(28);
         let g = Grid::for_renderer(&t);
-        let key = SoftKey { id: "a".into(), label: "Deny".into(), col: 32, row: 24, w: 16, h: 3 };
+        let key = SoftKey { id: "a".into(), label: "Deny".into(), col: 32, row: 24, w: 16, h: 3, left: false, sub: None, icon: None };
         let r = key_rect(&g, &key);
         assert_eq!((r.w, r.h), (16 * 28, 3 * 60));
         let count = |s: &MemSurface| {

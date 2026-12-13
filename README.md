@@ -42,10 +42,15 @@ tools/doctor.sh
 | | |
 |---|---|
 | Left / Right buttons | Turn pages. `2/5 ▶` in the corner means there is more to read |
-| Home button, or **Write** | Open or close the writing panel |
-| **Esc** | Dismiss a prompt (denies a permission request); otherwise stop Claude |
-| **Mode** | Cycle the permission mode: default, acceptEdits, plan |
-| **Refresh** | Redraw cleanly if the screen has ghosting |
+| **Input**, or the Home button | Open or close the writing panel (it opens ready for drawing) |
+| **Stop** | Shown only while Claude is working: stop it. During a prompt, dismiss it (denies a permission request) |
+| **...** | Refresh the screen if it has ghosting, or change the permission mode: Auto, Manual, Accept edits, Plan |
+
+These keys appear once a session is open (not on the start list). A new
+session opens with the writing panel already up.
+
+The status bar shows the permission mode. Sessions start in Auto;
+`RM1CC_MODE=default` starts them in Manual.
 
 When Claude asks permission or asks a question, the answers appear as keys.
 You can also answer in the terminal; whichever comes first counts. A
@@ -64,15 +69,50 @@ Keys act when you lift off. Hold one for over a second and a half to cancel.
 - **Fix**: when a stroke is misread or not read, tap Fix and then the
   character you meant. The text is corrected and the tablet remembers your
   way of drawing it.
-- **Sym** gives a page of symbol keys.
-- **Draw** gives a bigger box for a sketch. **Send** shows it to Claude along
-  with anything you wrote.
+- **?123** gives a page of digit and symbol keys.
+- The panel opens on a big box for handwriting or a sketch. The key with a
+  pencil and a letter stroke switches to one-character strokes; the key with
+  a pencil alone switches back. **Send** shows it to Claude along
+  with anything you wrote, and the sketch appears in the conversation under
+  your prompt.
 - Only the pen writes in the box, so you can rest your hand.
 
 The built-in stroke shapes are in `tablet/assets/graffiti.txt`, one line
 each. What you teach with Fix is kept on the tablet in
 `/home/root/rm1cc/graffiti-user.txt` in the same format; delete a line (or
 the file) there to forget it.
+
+### Pictures
+
+Claude is told to show an image by saving it and naming the file in its
+reply (`![what it shows](path)`). The Mac turns it into pure black and white
+(shades become dot patterns), fits it to the page width and at most 16 rows
+high, and sends it as ordinary rows, so it pages like text. A picture is
+kept whole on one page where it fits. PNG, JPEG and anything else macOS
+`sips` reads will do; images on the web are not fetched and show as their
+description.
+
+## Starting from the tablet
+
+Set up once with `tools/setup-remote-start.sh`, and turn on Remote Login on
+the Mac (System Settings > General > Sharing). Then, while the tablet shows
+its own interface, hold **Left + Right** for two seconds: a line at the top
+says it is asking the Mac, and a few seconds later the start list appears.
+The same hold leaves again, which also ends the program on the Mac. Its
+output goes to `~/Library/Logs/rm1cc.log`.
+
+How it works: a small service on the tablet watches the buttons and calls
+the Mac over SSH with a key that is allowed to run one command there and
+nothing else. The Mac then connects back to the tablet as usual.
+
+Away from the cable, both ends need to be on the same Tailscale network:
+`tools/setup-tailscale.sh` installs it on the tablet and prints how to sign
+in. Then add the Mac's Tailscale name to `MAC_ADDRS` in
+`/home/root/rm1cc/mac.conf` on the tablet as `ts:NAME`, for example
+`MAC_ADDRS="10.11.99.2 ts:mac-mini"`.
+
+Both scripts take `--remove`. A reMarkable system update may delete the two
+unit files from `/etc/systemd/system`; run the scripts again afterwards.
 
 ## In the terminal
 

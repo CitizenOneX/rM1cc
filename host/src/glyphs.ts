@@ -95,3 +95,52 @@ export class Coverage {
     return out;
   }
 }
+
+/**
+ * How wide text comes out on the tablet. Fixed-width text is one cell per
+ * character; prose (a run with `p`) is as wide as its letters, from the
+ * table the tablet sends. This must agree with the tablet's drawing: marks
+ * take no room, bold adds a fixed amount per character, and a character
+ * the prose font lacks takes one cell.
+ */
+export class Measure {
+  /** Width of a cell, in the units everything is measured in. */
+  readonly cellW: number;
+  /** True when prose has its own font; false when everything is on the cell grid. */
+  readonly proportional: boolean;
+  #adv: Map<number, number>;
+  #bold: number;
+
+  /** `prose` is cp0, advance0, cp1, advance1, ... in pixels. */
+  constructor(cellW: number, prose: number[] = [], boldExtra = 0) {
+    this.cellW = cellW;
+    this.#adv = new Map();
+    for (let i = 0; i + 1 < prose.length; i += 2) this.#adv.set(prose[i]!, prose[i + 1]!);
+    this.proportional = this.#adv.size > 0;
+    this.#bold = boldExtra;
+  }
+
+  /** Everything fixed-width, measured in cells. */
+  static cells(): Measure {
+    return new Measure(1);
+  }
+
+  /** Width of one cluster (a character with its marks). */
+  cluster(cl: string, style: { b?: boolean; p?: boolean }): number {
+    if (!style.p || !this.proportional) return this.cellW;
+    let w = 0;
+    for (const ch of cl) {
+      const cp = ch.codePointAt(0)!;
+      if (isMark(cp)) continue;
+      const adv = this.#adv.get(cp);
+      w += adv === undefined ? this.cellW : adv + (style.b ? this.#bold : 0);
+    }
+    return w;
+  }
+
+  text(s: string, style: { b?: boolean; p?: boolean }): number {
+    let w = 0;
+    for (const cl of clusters(s)) w += this.cluster(cl, style);
+    return w;
+  }
+}

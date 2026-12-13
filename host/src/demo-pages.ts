@@ -35,7 +35,7 @@ function parseTranscript(src: string): Item[] {
     else acc.at(-1)!.push(p);
     return acc;
   }, [])) {
-    items.push({ role: part[0] as Item["role"], markdown: (part[1] ?? "").trim() });
+    items.push({ role: part[0] as "user" | "assistant" | "note", markdown: (part[1] ?? "").trim() });
   }
   return items;
 }
@@ -43,7 +43,7 @@ function parseTranscript(src: string): Item[] {
 const items = parseTranscript(readFileSync(file, "utf8"));
 
 function rowText(row: Row): string {
-  return "rule" in row ? "─".repeat(96) : row.line.map((r) => r.s).join("");
+  return "rule" in row ? "─".repeat(96) : "strip" in row ? "[picture]" : row.line.map((r) => r.s).join("");
 }
 
 if (textOnly) {

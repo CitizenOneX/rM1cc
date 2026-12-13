@@ -1,9 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { markdownRows, pageBlocks, paginate, transcriptRows } from "./layout.ts";
+import { markdownRows, pageBlocks, paginate, setPictures, transcriptRows } from "./layout.ts";
 import type { Row } from "./layout.ts";
 
-const flat = (rows: Row[]) => rows.map((r) => ("rule" in r ? "<rule>" : r.line.map((x) => x.s).join("")));
+const flat = (rows: Row[]) => rows.map((r) => ("rule" in r ? "<rule>" : "strip" in r ? "<picture>" : r.line.map((x) => x.s).join("")));
 const width = (rows: Row[]) => Math.max(...flat(rows).map((s) => [...s].length));
 
 test("markdown markers never reach the page", () => {
@@ -55,4 +55,53 @@ test("pagination and blocks", () => {
     { k: "rule", row: 0 },
     { k: "text", col: 0, row: 1, lines: [[], [{ s: "b" }]] },
   ]);
+});
+
+test("prose wraps by the width of its letters; code and list markers stay on the grid", async () => {
+  const { Measure } = await import("./glyphs.ts");
+  // A toy font: i is 10 wide, m 30, everything else it has 20; cells are 28; bold adds 2.
+  const table: number[] = [];
+  for (const ch of "abcdefghijklmnopqrstuvwxyz .,") table.push(ch.codePointAt(0)!, ch === "i" ? 10 : ch === "m" ? 30 : 20);
+  const m = new Measure(28, table, 2);
+  assert.equal(m.text("mi", { p: true }), 40);
+  assert.equal(m.text("mi", { p: true, b: true }), 44);
+  assert.equal(m.text("mi", {}), 56);
+  assert.equal(m.text("ẋ→", { p: true }), 20 + 28); // a mark takes no room; a missing letter takes a cell
+  // 10 cells = 280 units: twenty-eight i's fit on a line, but only nine m's.
+  const narrow = markdownRows("i".repeat(28) + " " + "m".repeat(9) + " mm", 10, m);
+  assert.deepEqual(narrow.map((r) => ("line" in r ? r.line.map((x) => x.s).join("") : "")), ["i".repeat(28), "m".repeat(9), "mm"]);
+  assert.ok(narrow.every((r) => "line" in r && r.line.every((x) => x.p)));
+  const mixed = markdownRows("- say `ls -l` now", 20, m);
+  assert.deepEqual("line" in mixed[0]! && mixed[0].line, [{ s: "• " }, { s: "say ", p: true }, { s: "ls -l", p: false }, { s: " now", p: true }]);
+  const code = markdownRows("```\nab\n```", 10, m);
+  assert.ok(code.every((r) => "line" in r && r.line.every((x) => !x.p)));
+});
+
+test("a prompt with several lines keeps them", () => {
+  const rows = transcriptRows([{ role: "user", markdown: "one\n\ntwo three" }], 20);
+  assert.deepEqual(rows.map((r) => ("line" in r ? r.line.map((x) => x.s).join("") : "")), ["❯ one", "  two three"]);
+});
+
+test("a Markdown image becomes picture rows, kept whole on one page", () => {
+  const seen: string[] = [];
+  setPictures({
+    rowH: 10,
+    load: (src, maxW) => (seen.push(`${src}@${maxW}`), src === "plot.png" ? { w: 16, h: 25, px: new Uint8Array(16 * 25).fill(1) } : null),
+  });
+  try {
+    const rows = markdownRows("Here it is:\n\n![a plot](plot.png) and ![gone](missing.png)\n\n- item ![in list](plot.png)", 20);
+    assert.deepEqual(flat(rows), ["Here it is:", "", "<picture>", "<picture>", "<picture>", "and [image: gone]", "", "• item", "<picture>", "<picture>", "<picture>"]);
+    assert.deepEqual(seen, ["plot.png@20", "missing.png@20", "plot.png@18"]);
+    const strip = rows.find((r) => "strip" in r) as { strip: { x: number; w: number; data: string } };
+    assert.equal(Buffer.from(strip.strip.data, "base64").length, 2 * 10);
+    assert.equal((rows.at(-1) as typeof strip).strip.x, 2);
+    // Four rows a page: the picture will not fit after two rows of text, so the page ends early.
+    const pages = paginate(rows, 4).map(flat);
+    assert.deepEqual(pages[0], ["Here it is:", ""]);
+    assert.deepEqual(pages[1], ["<picture>", "<picture>", "<picture>", "and [image: gone]"]);
+    assert.deepEqual(pageBlocks(rows.slice(2, 4)).map((b) => `${b.k}:${b.row}`), ["bits:0", "bits:1"]);
+  } finally {
+    setPictures(null);
+  }
+  assert.deepEqual(flat(markdownRows("![a plot](plot.png)", 20)), ["[image: a plot]"]);
 });
