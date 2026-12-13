@@ -56,6 +56,8 @@ export type HostMsg =
   | { t: "ink"; op: "undo" | "clear" | "fetch" }
   /** The last handwritten stroke was meant to be `name`: remember it. Answered with `learned`. */
   | { t: "learn"; name: string }
+  /** The answer to the tablet's `awake`: the link survived the sleep. */
+  | { t: "ack" }
   | { t: "bye"; reason?: string };
 
 /** A writing area, `h` rows tall and full width: strokes are read as characters, or kept as a drawing. */
@@ -108,6 +110,8 @@ export type TabletMsg =
   | { t: "strokes"; w: number; h: number; strokes: number[][] }
   | { t: "ack"; id: number; draw_ms: number; refresh_ms: number }
   | { t: "log"; msg: string }
+  /** The tablet has woken from sleep; answer `ack`. */
+  | { t: "awake" }
   | { t: "bye"; reason: string };
 
 export function encodeFrame(msg: HostMsg): Buffer {

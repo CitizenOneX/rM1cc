@@ -3,7 +3,7 @@
 //!
 //! Hold Left+Right together for 2 seconds to exit.
 
-use rm1cc::device::{pen_to_screen, touch_to_screen, KEYS_PATH, PEN_PATH, TOUCH_PATH};
+use rm1cc::device::{pen_to_screen, touch_to_screen, KEYS_PATH, PEN_PATH, SCREEN_H, SCREEN_W, TOUCH_PATH};
 use rm1cc::fb::{Framebuffer, Rect, Surface, UpdateMode, Waiter, Waveform, WHITE};
 use rm1cc::graffiti::{Glyph, Recogniser, Zone};
 use rm1cc::ink;
@@ -324,22 +324,82 @@ fn idle_limit() -> Option<Duration> {
     (minutes > 0).then(|| Duration::from_secs(minutes * 60))
 }
 
-/// Put the tablet to sleep, as its own interface does, and return when it
-/// wakes (the power button). The status line says so meanwhile: e-ink keeps
-/// showing the page.
-fn sleep(fb: &mut Framebuffer, text: &mut TextRenderer) {
-    let bar = Grid::for_renderer(text).status_rect();
-    let saved = fb.copy(bar);
-    notice(fb, text, "asleep - press the power button to wake");
-    send(&TabletMsg::Log { msg: "going to sleep".into() });
-    // Returns once the tablet has woken.
-    let done = std::process::Command::new("systemctl").arg("suspend").status();
-    if !done.is_ok_and(|s| s.success()) {
-        send(&TabletMsg::Log { msg: "could not sleep (systemctl suspend failed)".into() });
+/// The picture the tablet's own interface shows while asleep.
+const SLEEP_PICTURE: &str = "/usr/share/remarkable/suspended.png";
+
+/// Fill the screen with the tablet's own sleep picture. False if it cannot be read.
+fn draw_sleep_picture(fb: &mut Framebuffer) -> bool {
+    let Ok(file) = File::open(SLEEP_PICTURE) else { return false };
+    let mut decoder = png::Decoder::new(file);
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let Ok(mut reader) = decoder.read_info() else { return false };
+    let mut buf = vec![0u8; reader.output_buffer_size()];
+    let Ok(info) = reader.next_frame(&mut buf) else { return false };
+    let n = info.color_type.samples();
+    let (w, h) = (info.width as i32, info.height as i32);
+    fb.fill(Rect::new(0, 0, SCREEN_W, SCREEN_H), WHITE);
+    let (ox, oy) = ((SCREEN_W - w) / 2, (SCREEN_H - h) / 2);
+    for y in 0..h {
+        let line = &buf[y as usize * info.line_size..];
+        for x in 0..w {
+            let px = &line[x as usize * n..x as usize * n + n];
+            let grey = if n >= 3 { (px[0] as u32 * 30 + px[1] as u32 * 59 + px[2] as u32 * 11) / 100 } else { px[0] as u32 };
+            // Over white, where the picture is see-through.
+            let alpha = if n == 2 || n == 4 { px[n - 1] as u32 } else { 255 };
+            let shown = (grey * alpha + 255 * (255 - alpha)) / 255;
+            fb.set(ox + x, oy + y, rm1cc::fb::grey16((shown / 17) as u8));
+        }
     }
-    fb.paste(bar, &saved);
-    refresh(fb, bar, Waveform::Du, UpdateMode::Partial);
-    send(&TabletMsg::Log { msg: "awake".into() });
+    true
+}
+
+/// Seconds the tablet has spent suspended since it was switched on.
+fn suspended_secs() -> f64 {
+    let read = |clock| {
+        let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        unsafe { libc::clock_gettime(clock, &mut t) };
+        t.tv_sec as f64 + t.tv_nsec as f64 / 1e9
+    };
+    read(libc::CLOCK_BOOTTIME) - read(libc::CLOCK_MONOTONIC)
+}
+
+/// Put the tablet to sleep, as its own interface does, and return when it
+/// wakes (the power button). The screen shows the tablet's sleep picture
+/// meanwhile. Afterwards the page is back, with a status line saying the
+/// Mac is being looked for; the returned pixels are the real status line,
+/// to put back once the Mac is heard from.
+fn sleep(fb: &mut Framebuffer, text: &mut TextRenderer) -> Vec<u8> {
+    let screen = Rect::new(0, 0, SCREEN_W, SCREEN_H);
+    let bar = Grid::for_renderer(text).status_rect();
+    let saved = fb.copy(screen);
+    let status = fb.copy(bar);
+    let picture = draw_sleep_picture(fb);
+    if !picture {
+        fb.fill(screen, WHITE);
+        page::draw_status(fb, text, "asleep - press the power button to wake", "", false);
+    }
+    refresh(fb, screen, Waveform::Gc16, UpdateMode::Full);
+    send(&TabletMsg::Log { msg: format!("going to sleep{}", if picture { "" } else { " (the tablet's sleep picture could not be read)" }) });
+    // For checking by hand what the screen showed while asleep.
+    if std::path::Path::new("/tmp/rm1cc-keep-sleep-screen").exists() {
+        let _ = std::fs::write("/tmp/rm1cc-asleep.raw", fb.copy(screen));
+    }
+    // The request returns at once; the sleep itself starts a moment later.
+    // It is over when the time spent suspended has grown.
+    let before = suspended_secs();
+    let asked = std::process::Command::new("systemctl").arg("suspend").status().is_ok_and(|s| s.success());
+    let started = Instant::now();
+    while asked && suspended_secs() < before + 0.5 && started.elapsed() < Duration::from_secs(20) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    if suspended_secs() < before + 0.5 {
+        send(&TabletMsg::Log { msg: "the tablet did not go to sleep".into() });
+    }
+    fb.paste(screen, &saved);
+    page::draw_status(fb, text, "awake - looking for the Mac...", "", false);
+    refresh(fb, screen, Waveform::Gc16, UpdateMode::Full);
+    send(&TabletMsg::Awake);
+    status
 }
 
 fn notice(fb: &mut Framebuffer, text: &mut TextRenderer, left: &str) {
@@ -448,12 +508,15 @@ fn run(cell_w: i32) -> io::Result<&'static str> {
     // When the tablet last woke: button presses from before that are stale
     // (the press that woke it among them).
     let mut woke: Option<Instant> = None;
+    // After waking: the status line from before the sleep, shown again as
+    // soon as the Mac says anything (the link is alive).
+    let mut real_status: Option<Vec<u8>> = None;
     loop {
         let event = match rx.recv_timeout(Duration::from_secs(15)) {
             Ok(event) => event,
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 if idle.is_some_and(|limit| active.elapsed() >= limit) {
-                    sleep(&mut fb, &mut text);
+                    real_status = Some(sleep(&mut fb, &mut text));
                     woke = Some(Instant::now());
                     active = Instant::now();
                 }
@@ -462,15 +525,23 @@ fn run(cell_w: i32) -> io::Result<&'static str> {
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         };
         active = Instant::now();
+        if matches!(event, Event::Host(_)) {
+            if let Some(pixels) = real_status.take() {
+                let bar = Grid::for_renderer(&text).status_rect();
+                fb.paste(bar, &pixels);
+                let _ = fb.update(bar, Waveform::Du, UpdateMode::Partial);
+            }
+        }
         match event {
             Event::Power(at) => {
                 if woke.is_some_and(|w| at < w + Duration::from_secs(1)) {
                     continue;
                 }
-                sleep(&mut fb, &mut text);
+                real_status = Some(sleep(&mut fb, &mut text));
                 woke = Some(Instant::now());
                 active = Instant::now();
             }
+            Event::Host(HostMsg::Ack) => {}
             Event::Host(HostMsg::Hello { proto }) => {
                 if proto != proto::PROTO_VERSION {
                     notice(&mut fb, &mut text, "host speaks a different protocol version");

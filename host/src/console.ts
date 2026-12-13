@@ -300,6 +300,7 @@ function startTablet(): void {
         view?.invalidate();
       }
     } else if (m.t === "log") say(`[tablet log] ${m.msg}`);
+    else if (m.t === "awake") tablet?.send({ t: "ack" });
   });
   tablet.on("down", (why) => say(`[tablet] link lost (${why}); retrying. The conversation carries on here.`));
   tablet.on("close", (why) => {
