@@ -304,8 +304,27 @@ fn notice(fb: &mut Framebuffer, text: &mut TextRenderer, left: &str) {
     refresh(fb, Grid::for_renderer(text).status_rect(), Waveform::Du, UpdateMode::Partial);
 }
 
+fn os_release() -> String {
+    std::fs::read_to_string("/etc/os-release")
+        .ok()
+        .and_then(|s| s.lines().find_map(|l| l.strip_prefix("IMG_VERSION=").map(|v| v.trim_matches('"').to_string())))
+        .unwrap_or_default()
+}
+
+/// Reports the battery level now and every minute.
+fn battery_reporter() {
+    let read = |name: &str| std::fs::read_to_string(format!("/sys/class/power_supply/bq27441-0/{name}")).unwrap_or_default();
+    loop {
+        if let Ok(battery) = read("capacity").trim().parse::<u8>() {
+            send(&TabletMsg::Status { battery, charging: read("status").trim() != "Discharging" });
+        }
+        std::thread::sleep(Duration::from_secs(60));
+    }
+}
+
 fn send_hello(text: &TextRenderer) {
     let g = Grid::for_renderer(text);
+    let os = os_release();
     send(&TabletMsg::Hello {
         proto: proto::PROTO_VERSION,
         version: env!("CARGO_PKG_VERSION"),
@@ -315,6 +334,8 @@ fn send_hello(text: &TextRenderer) {
         cell_h: g.cell_h,
         cols: g.cols,
         rows: g.rows,
+        os: &os,
+        glyphs: &text.coverage(),
     });
 }
 
@@ -334,6 +355,7 @@ fn run(cell_w: i32) -> io::Result<&'static str> {
     std::thread::spawn(move || host_reader(tx));
     std::thread::spawn(move || key_reader(tx2));
     std::thread::spawn(move || pointer_reader(tx3));
+    std::thread::spawn(battery_reporter);
     let (pending_tx, pending_rx) = mpsc::channel::<Pending>();
     let waiter = fb.waiter()?;
     std::thread::spawn(move || waiter_thread(waiter, pending_rx));

@@ -56,6 +56,8 @@ export class ApiKeyCredentialError extends Error {}
 export type SessionOptions = {
   cwd: string;
   permissionMode?: PermissionMode;
+  /** Pick up the most recent conversation in `cwd` instead of starting a new one. */
+  continueLast?: boolean;
   events: SessionEvents;
 };
 
@@ -96,6 +98,7 @@ export class Session {
         systemPrompt: { type: "preset", preset: "claude_code" },
         includePartialMessages: true,
         canUseTool,
+        ...(opts.continueLast ? { continue: true } : {}),
       },
     });
   }

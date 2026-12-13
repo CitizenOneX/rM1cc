@@ -3,10 +3,13 @@
 // permission prompts and questions can be answered here or by tapping the
 // tablet, whichever comes first.
 //
-//   node src/console.ts [--tablet] [working-directory]
+//   node src/console.ts [--tablet] [--continue] [working-directory]
+//
+// --continue picks up the most recent conversation in that directory.
 //
 // Type a prompt and press Enter. During a permission prompt, answer 1/2/3.
-// Commands: /mode <default|acceptEdits|plan>, /stop (interrupt), /quit or /exit.
+// Commands: /mode <default|acceptEdits|plan>, /stop (interrupt), /tablet
+// (connect or reconnect the tablet), /quit or /exit.
 // Ctrl+C interrupts a running turn; when idle, or pressed twice, it quits.
 // On the tablet: Left/Right turn pages, Left+Right held for 2 s closes the
 // tablet view. Soft keys: Esc (dismiss a prompt, else interrupt), Mode
@@ -16,12 +19,13 @@
 
 import * as readline from "node:readline";
 import { writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 import type { PermissionMode, PermissionResult } from "@anthropic-ai/claude-agent-sdk";
 import { ApiKeyCredentialError, Session } from "./session.ts";
 import type { PermissionRequest } from "./session.ts";
 import { Panel, SOFT_ROWS } from "./panel.ts";
 import type { Choice, Prompt } from "./panel.ts";
+import { Coverage } from "./glyphs.ts";
 import { strokesToPng } from "./png.ts";
 import { Tablet } from "./tablet.ts";
 import { Transcript } from "./transcript.ts";
@@ -49,13 +53,32 @@ const say = (line: string) => {
 
 function summarise(toolName: string, input: Record<string, unknown>): string {
   const s = (v: unknown) => (typeof v === "string" ? v : JSON.stringify(v));
+  /** The first few lines of a piece of text, each marked with `sign`. */
+  const excerpt = (v: unknown, sign: string, max = 3) => {
+    const lines = s(v ?? "").replace(/\n+$/, "").split("\n");
+    const shown = lines.slice(0, max).map((l) => `${sign} ${l}`);
+    if (lines.length > max) shown.push(`${sign} … (${lines.length - max} more lines)`);
+    return shown.join("\n");
+  };
+  /** Paths inside the working folder are shown relative to it. */
+  const path = (v: unknown) => {
+    const rel = relative(cwd, s(v));
+    return rel !== "" && !rel.startsWith("..") ? rel : s(v);
+  };
   switch (toolName) {
     case "Bash":
       return `$ ${s(input.command)}${input.description ? `\n  (${s(input.description)})` : ""}`;
-    case "Write":
     case "Edit":
+      return `${path(input.file_path)}\n${excerpt(input.old_string, "-")}\n${excerpt(input.new_string, "+")}`;
+    case "Write":
+      return `${path(input.file_path)}\n${excerpt(input.content, "+", 5)}`;
     case "Read":
-      return s(input.file_path);
+      return path(input.file_path);
+    case "Glob":
+    case "Grep":
+      return s(input.pattern);
+    case "AskUserQuestion":
+      return ((input.questions ?? []) as { question: string }[]).map((q) => q.question).join(" / ");
     case "WebFetch":
       return s(input.url);
     default:
@@ -185,14 +208,18 @@ function setMode(next: PermissionMode): void {
     (e) => say(`[mode change failed: ${e}]`),
   );
 }
-if (useTablet) {
+/** OS releases the renderer has been run on. The display driver's interface is not stable across releases. */
+const TESTED_OS = ["3.29.1.0"];
+let battery = "";
+function startTablet(): void {
+  if (tablet) return tablet.connect();
   tablet = new Tablet();
-  view = new View(tablet, () => ({ status: tabletStatus, rows: transcript.rows() }), "a2", SOFT_ROWS);
+  view = new View(tablet, () => ({ status: tabletStatus, rows: transcript.rows(), right: battery }), "a2", SOFT_ROWS);
   panel = new Panel(tablet, {
     onSoftKey: (key) => {
       if (key === "refresh") view?.redraw();
       else if (key === "mode") setMode(MODES[(MODES.indexOf(mode) + 1) % MODES.length]!);
-      else if (!panel?.dismiss() && busy) void session.interrupt();
+      else if (!panel?.dismiss() && busy) void interrupt();
     },
     onCovered: (rows) => view?.setCovered(rows),
     onSubmit: (text, strokes) => {
@@ -209,25 +236,40 @@ if (useTablet) {
   panel.setModeLabel(`Mode: ${mode}`);
   tablet.on("message", (m) => {
     if (m.t === "hello") {
-      say(`[tablet] cell ${m.cell_w}x${m.cell_h} px, grid ${m.cols}x${m.rows}`);
+      say(`[tablet] connected: cell ${m.cell_w}x${m.cell_h} px, grid ${m.cols}x${m.rows}`);
+      if (m.os && !TESTED_OS.includes(m.os)) {
+        say(`[tablet] WARNING: the tablet runs OS ${m.os}; this has only been tested on ${TESTED_OS.join(", ")}. If the screen misbehaves, hold Left+Right for 2 s to leave.`);
+      }
+      if (m.glyphs) transcript.setCoverage(new Coverage(m.glyphs));
       transcript.setWidth(m.cols);
+    } else if (m.t === "status") {
+      // Shown only when it matters: the bar is short.
+      const next = m.battery <= 20 && !m.charging ? `batt ${m.battery}%` : "";
+      if (next !== battery) {
+        battery = next;
+        view?.invalidate();
+      }
     } else if (m.t === "log") say(`[tablet log] ${m.msg}`);
   });
-  tablet.on("close", (why) => {
-    say(`[tablet closed] ${why}`);
-    view = null;
-    tablet = null;
-    panel = null;
-  });
+  tablet.on("down", (why) => say(`[tablet] link lost (${why}); retrying. The conversation carries on here.`));
+  tablet.on("close", (why) => say(`[tablet closed] ${why}. Type /tablet to connect again.`));
 }
+if (useTablet) startTablet();
 const setStatus = (text: string) => {
   tabletStatus = text;
   view?.invalidate();
 };
 
 let busy = false;
+/** Set when the user asked for the running turn to stop, so its ending is not reported as an error. */
+let interrupting = false;
+function interrupt(): Promise<unknown> {
+  interrupting = busy;
+  return session.interrupt();
+}
 const session = new Session({
   cwd,
+  continueLast: argv.includes("--continue"),
   events: {
     onReady: (i) => {
       mode = i.permissionMode as PermissionMode;
@@ -249,7 +291,9 @@ const session = new Session({
     onTurnEnd: (i) => {
       busy = false;
       transcript.endAssistant();
-      setStatus(i.ok ? "ready" : `stopped: ${i.detail}`);
+      const how = i.ok ? "ready" : interrupting ? "interrupted" : `stopped: ${i.detail}`;
+      interrupting = false;
+      setStatus(how);
       if (view) {
         // Let the last update land before reading the numbers.
         const v = view;
@@ -258,7 +302,7 @@ const session = new Session({
           say(`[tablet] ${st.updates} screen updates, avg ${st.avgTabletMs} ms on the tablet, ${st.avgRoundTripMs} ms round trip`);
         }, 1500);
       }
-      say(`[turn ${i.ok ? "done" : `ended: ${i.detail}`} in ${(i.durationMs / 1000).toFixed(1)}s]`);
+      say(`[turn ${i.ok ? "done" : how === "interrupted" ? "interrupted" : `ended: ${i.detail}`} in ${(i.durationMs / 1000).toFixed(1)}s]`);
     },
     requestPermission: async (req) => {
       setStatus(req.toolName === "AskUserQuestion" ? "waiting for your answer" : `waiting: allow ${req.toolName}?`);
@@ -285,11 +329,12 @@ rl.on("line", (line) => {
 function handleLine(text: string, images: Buffer[] = []): void {
   if (text === "" && images.length === 0) return;
   if (text === "/quit" || text === "/exit") return void session.close();
-  if (text === "/stop") return void session.interrupt();
+  if (text === "/stop") return void interrupt();
+  if (text === "/tablet") return startTablet();
   if (text.startsWith("/mode ")) {
     return setMode(text.slice(6).trim() as PermissionMode);
   }
-  if (text.startsWith("/")) return say(`[unknown command ${text.split(" ")[0]}; commands: /mode /stop /quit]`);
+  if (text.startsWith("/")) return say(`[unknown command ${text.split(" ")[0]}; commands: /mode /stop /tablet /quit]`);
   busy = true;
   transcript.addUser(images.length > 0 ? `${text}${text ? " " : ""}[drawing]` : text);
   tabletStatus = "working…";
@@ -303,7 +348,7 @@ rl.on("SIGINT", () => {
   if (!busy || now - lastSigint < 2000) return void session.close();
   lastSigint = now;
   say("[interrupting; Ctrl+C again to quit]");
-  void session.interrupt();
+  void interrupt();
 });
 rl.on("close", () => session.close());
 
@@ -319,5 +364,5 @@ try {
   }
 } finally {
   rl.close();
-  tablet?.close();
+  (tablet as Tablet | null)?.close();
 }

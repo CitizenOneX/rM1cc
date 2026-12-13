@@ -1,0 +1,96 @@
+# rM1cc
+
+Claude Code on a reMarkable 1. The Mac runs Claude (through the Agent SDK,
+on your Claude subscription login); the tablet is the screen, and you can
+write and draw on it.
+
+`PLAN.md` has the design, the device survey, and what is and is not tested.
+
+## Use
+
+```
+./rm1cc [--continue] [folder]
+```
+
+`folder` is where Claude works (default: the current folder). `--continue`
+picks up the last conversation there. The tablet's own interface stops while
+this runs and comes back when you leave.
+
+To leave: type `/quit` in the terminal, or hold **Left + Right** on the
+tablet for two seconds. Never hold Home while the tablet powers on: that
+puts it in a recovery mode (blank, no network; hold Power ten seconds, then
+press it once).
+
+Check the setup at any time, without changing anything:
+
+```
+tools/doctor.sh
+```
+
+## On the tablet
+
+| | |
+|---|---|
+| Left / Right buttons | Turn pages. `2/5 ▶` in the corner means there is more to read |
+| Home button, or **Write** | Open or close the writing panel |
+| **Esc** | Dismiss a prompt (denies a permission request); otherwise stop Claude |
+| **Mode** | Cycle the permission mode: default, acceptEdits, plan |
+| **Refresh** | Redraw cleanly if the screen has ghosting |
+
+When Claude asks permission or asks a question, the answers appear as keys.
+You can also answer in the terminal; whichever comes first counts.
+
+Keys act when you lift off. Hold one for over a second and a half to cancel.
+
+### Writing
+
+- Write one character per stroke in the box: letters on the left, digits on
+  the right of the dashed line. **Help** shows every stroke; the square is
+  where it starts.
+- Stroke right for a space, left for backspace, up for shift (twice for caps
+  lock), down-left to send. A tap is a full stop.
+- **Sym** gives a page of symbol keys.
+- **Draw** gives a bigger box for a sketch. **Send** shows it to Claude along
+  with anything you wrote.
+- Only the pen writes in the box, so you can rest your hand.
+
+The stroke shapes are in `tablet/assets/graffiti.txt`, one line each. If a
+letter keeps being misread, change its line (or add a second line for the
+way you draw it), then rebuild and deploy.
+
+## In the terminal
+
+Type a prompt and press Enter. Commands: `/mode <default|acceptEdits|plan>`,
+`/stop`, `/tablet` (connect the tablet again), `/quit`. Ctrl+C stops Claude;
+twice quits.
+
+Without a tablet: `node host/src/console.ts [folder]`.
+
+## Build and deploy
+
+```
+tools/build-tablet.sh            # cross-compile the tablet binaries
+tools/deploy.sh rm1cc            # copy the renderer to the tablet
+tools/deploy.sh launch           # copy the launch script (if it changed)
+cd host && npm install           # once
+```
+
+Tests: `cd host && npm test`, and in `tablet/`:
+`cargo test --lib --target "$(rustc -vV | sed -n 's/host: //p')"`.
+
+Useful when something looks wrong:
+
+- `RM1CC_TRACE=1 ./rm1cc` prints every message between Mac and tablet.
+- `RM1CC_KEEP_DRAWINGS=<folder>` keeps a copy of each drawing sent.
+- `RM1CC_HOST=<ssh alias>` uses a different ssh host (the tablet over Wi-Fi,
+  say; untested).
+- On the tablet, `/home/root/rm1cc/inject` simulates a finger, the pen or a
+  button (`inject touch X Y`, `inject glyph a X Y SIZE`, `inject key right`).
+
+## Layout
+
+```
+host/     TypeScript: the Claude session, layout, panels, the link to the tablet
+tablet/   Rust: the renderer, handwriting recognition, test tools
+tools/    build, deploy, launch (runs on the tablet), doctor
+```

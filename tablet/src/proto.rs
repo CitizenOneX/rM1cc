@@ -170,7 +170,13 @@ pub enum TabletMsg<'a> {
         cell_h: i32,
         cols: i32,
         rows: i32,
+        /// The OS release (IMG_VERSION in /etc/os-release), "" if unknown.
+        os: &'a str,
+        /// The characters the font has: start0, end0, start1, end1, ...
+        glyphs: &'a [u32],
     },
+    /// Sent at start and every minute.
+    Status { battery: u8, charging: bool },
     /// A hardware button was pressed and released.
     Key { key: &'a str },
     /// A soft key was tapped (finger or pen); `key` is its id.

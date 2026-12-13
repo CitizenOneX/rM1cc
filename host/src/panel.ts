@@ -246,8 +246,14 @@ export class Panel {
     this.#h = handlers;
     tablet.on("message", (m: TabletMsg) => {
       if (m.t === "hello") {
+        // A fresh renderer (first start, a reconnect, a new text size):
+        // it holds no drawing and shows no panel yet.
         this.#cols = m.cols;
         this.#rows = m.rows;
+        this.#covered = 0;
+        this.#strokes = 0;
+        this.#awaitingStrokes = false;
+        if (this.#writer) this.#writer.strokes = 0;
         this.#send();
       } else if (m.t === "tap") this.#tap(m.key);
       else if (m.t === "key" && m.key === "home") this.toggleWriter();
