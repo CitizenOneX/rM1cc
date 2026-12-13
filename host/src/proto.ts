@@ -50,8 +50,11 @@ export type HostMsg =
 export type InkArea = { row: number; h: number; mode: "graffiti" | "draw" };
 
 /** A touch target on the content grid. */
-/** `left`: the label starts at the left edge (list entries) instead of being centred. */
-export type SoftKey = { id: string; label: string; col: number; row: number; w: number; h: number; left?: boolean };
+/**
+ * `left`: the label starts at the left edge (list entries) instead of being centred.
+ * `sub`: a second, smaller line; the key is then a list entry in the prose font, and the tablet cuts both lines to fit.
+ */
+export type SoftKey = { id: string; label: string; col: number; row: number; w: number; h: number; left?: boolean; sub?: string };
 
 /** New contents for one row: runs, a rule, or (with neither) blank. */
 export type PatchRow = { row: number; line?: Line; rule?: boolean };

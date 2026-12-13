@@ -155,6 +155,11 @@ pub struct SoftKey {
     /// Label starts at the left edge (list entries) instead of being centred.
     #[serde(default)]
     pub left: bool,
+    /// A second, smaller line under the label. With it the key is a list
+    /// entry set in the prose font: label bold on top, this beneath; each
+    /// is cut to fit by the tablet.
+    #[serde(default)]
+    pub sub: Option<String>,
 }
 
 /// New contents for one row of the content grid: runs of text, a rule, or

@@ -141,6 +141,18 @@ pub fn draw_key<S: Surface>(s: &mut S, t: &mut TextRenderer, key: &SoftKey, pres
     if !pressed {
         s.fill(Rect::new(outer.x + border, outer.y + border, outer.w - 2 * border, outer.h - 2 * border), WHITE);
     }
+    if let Some(sub) = &key.sub {
+        // Two lines of prose: the name, and smaller beneath it the detail.
+        let (x, max_x) = (r.x + g.cell_w, r.x + r.w - g.cell_w);
+        let top = r.y + (r.h - g.cell_h - t.small_h()) / 2;
+        let name = Style { bold: true, inverse: pressed, underline: false };
+        let label = t.fit_prose(&key.label, true, false, max_x - x);
+        t.draw_prose_sized(s, x, top, &label, name, max_x, false);
+        let detail = Style { bold: false, inverse: pressed, underline: false };
+        let sub = t.fit_prose(sub, false, true, max_x - x);
+        t.draw_prose_sized(s, x, top + g.cell_h, &sub, detail, max_x, true);
+        return;
+    }
     let label = truncate(&key.label, (key.w - if key.left { 2 } else { 1 }).max(0) as usize);
     let cells = label.chars().count() as i32;
     let style = Style { bold: true, inverse: pressed, underline: false };
@@ -210,7 +222,7 @@ mod tests {
     fn keys_draw_inside_their_rect_and_invert_when_pressed() {
         let mut t = TextRenderer::new(28);
         let g = Grid::for_renderer(&t);
-        let key = SoftKey { id: "a".into(), label: "Deny".into(), col: 32, row: 24, w: 16, h: 3, left: false };
+        let key = SoftKey { id: "a".into(), label: "Deny".into(), col: 32, row: 24, w: 16, h: 3, left: false, sub: None };
         let r = key_rect(&g, &key);
         assert_eq!((r.w, r.h), (16 * 28, 3 * 60));
         let count = |s: &MemSurface| {

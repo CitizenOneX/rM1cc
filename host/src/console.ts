@@ -364,7 +364,7 @@ async function pickStart(): Promise<{ cwd: string; resume?: string }> {
   if (tablet) await Promise.race([tablet.hello().catch(() => {}), new Promise((r) => setTimeout(r, 20_000))]);
   const never = new AbortController().signal;
   for (;;) {
-    const list = await starts(46);
+    const list = await starts();
     const firstFolder = list.findIndex((e) => !e.resume);
     const NEW = "Start a new session in";
     const choices: Choice[] = [];
@@ -375,7 +375,7 @@ async function pickStart(): Promise<{ cwd: string; resume?: string }> {
         if (i > 0) choices.push({ id: "", label: NEW, heading: true });
       }
       say(`  ${i + 1}. ${e.plain}`);
-      choices.push({ id: String(i + 1), label: e.label, left: true });
+      choices.push({ id: String(i + 1), label: e.label, sub: e.sub, left: true });
     });
     const answer = await askBoth(
       "number, or a folder for a new session> ",

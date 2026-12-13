@@ -11,8 +11,8 @@ import type { Block, InkArea, Line, SoftKey, TabletMsg } from "./proto.ts";
 import type { Tablet } from "./tablet.ts";
 
 export type SoftKeyId = "esc" | "mode" | "refresh";
-/** `left`: a list entry, label at the left. `heading`: not a key, a line of text between keys (stack layout). */
-export type Choice = { id: string; label: string; left?: boolean; heading?: boolean };
+/** `left`: a list entry, label at the left. `sub`: a smaller second line under it. `heading`: not a key, a line of text between keys (stack layout). */
+export type Choice = { id: string; label: string; left?: boolean; sub?: string; heading?: boolean };
 export type Prompt = {
   title: string;
   body: string;
@@ -207,7 +207,9 @@ export function layoutPanel(
     body[maxBody - 1] = `${last.slice(0, cols - 1).join("")}…`;
   }
   const top = softRow - keyRows - body.length - 2;
-  const lines: Line[] = [[{ s: spec.title, b: true }], ...body.map((s) => [{ s }])];
+  // A list of two-line entries is set in the prose font, so its headings are too.
+  const prose = spec.choices.some((c) => c.sub !== undefined) ? { p: true } : {};
+  const lines: Line[] = [[{ s: spec.title, b: true, ...prose }], ...body.map((s) => [{ s }])];
   const blocks: Block[] = [
     { k: "rule", row: top },
     { k: "text", col: 0, row: top + 1, lines },
@@ -222,8 +224,8 @@ export function layoutPanel(
       keys.push({ id, label: c.label, col: i * w, row: keysTop, w: i === n - 1 ? cols - i * w : w, h: ROW_KEY_H });
     } else {
       const row = keysTop + spec.choices.slice(0, i).reduce((sum, p) => sum + stackH(p), 0);
-      if (c.heading) blocks.push({ k: "text", col: 0, row, lines: [[{ s: c.label, b: true }]] });
-      else keys.push({ id, label: c.label, col: 0, row, w: cols, h: STACK_KEY_H, ...(c.left ? { left: true } : {}) });
+      if (c.heading) blocks.push({ k: "text", col: 0, row, lines: [[{ s: c.label, b: true, ...prose }]] });
+      else keys.push({ id, label: c.label, col: 0, row, w: cols, h: STACK_KEY_H, ...(c.left ? { left: true } : {}), ...(c.sub !== undefined ? { sub: c.sub } : {}) });
     }
   });
   return { top_row: top, blocks, keys };

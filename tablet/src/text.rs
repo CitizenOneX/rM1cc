@@ -46,7 +46,11 @@ pub struct TextRenderer {
     /// Baseline for fixed-width text in a row of the page (see `in_row`).
     row_baseline: i32,
     in_row: bool,
-    prose_cache: HashMap<char, (Metrics, Vec<u8>)>,
+    prose_cache: HashMap<(char, bool), (Metrics, Vec<u8>)>,
+    /// A smaller prose size for secondary lines: its pixel size, row height and baseline.
+    small_px: f32,
+    small_h: i32,
+    small_baseline: i32,
 }
 
 fn grey(level: u8) -> u16 {
@@ -100,7 +104,18 @@ impl TextRenderer {
             mono_bottom = mono_bottom.min(m.ymin);
         }
         let row_baseline = if mono_top <= prose_baseline && prose_baseline - mono_bottom <= cell_h { prose_baseline } else { baseline };
+        // The small size: two thirds of a row.
+        let small_h = cell_h * 2 / 3;
+        let mut small_px = (prose_px * 2.0 / 3.0).round();
+        while small_px > 6.0 && extent(small_px).0 - extent(small_px).1 > small_h {
+            small_px -= 1.0;
+        }
+        let (small_top, small_bottom) = extent(small_px);
+        let small_baseline = (small_h - (small_top - small_bottom)) / 2 + small_top;
         TextRenderer {
+            small_px,
+            small_h,
+            small_baseline,
             regular,
             bold,
             cell_w,
@@ -167,15 +182,65 @@ impl TextRenderer {
     /// marks do not advance, bold adds PROSE_BOLD_EXTRA per character, and
     /// characters the font lacks take one fixed-width cell.
     pub fn draw_prose<S: Surface>(&mut self, s: &mut S, x: i32, y: i32, text: &str, style: Style, max_x: i32) -> i32 {
+        self.draw_prose_sized(s, x, y, text, style, max_x, false)
+    }
+
+    /// Height of a row of small prose.
+    pub fn small_h(&self) -> i32 {
+        self.small_h
+    }
+
+    /// How far a prose character moves the pen at the normal or the small
+    /// size. A character the font lacks takes a cell at the normal size
+    /// and is left out at the small one.
+    fn advance_sized(&self, ch: char, bold: bool, small: bool) -> i32 {
+        if is_mark(ch) {
+            return 0;
+        }
+        let extra = if bold { PROSE_BOLD_EXTRA } else { 0 };
+        if self.prose.lookup_glyph_index(ch) == 0 {
+            return if small { 0 } else { self.cell_w };
+        }
+        let px = if small { self.small_px } else { self.prose_px };
+        self.prose.metrics(ch, px).advance_width.round() as i32 + extra
+    }
+
+    /// `text` cut to fit `room` pixels, ending in an ellipsis if anything was cut.
+    pub fn fit_prose(&self, text: &str, bold: bool, small: bool, room: i32) -> String {
+        let width = |t: &str| t.chars().map(|c| self.advance_sized(c, bold, small)).sum::<i32>();
+        if width(text) <= room {
+            return text.to_string();
+        }
+        let dots = self.advance_sized('.', bold, small) * 3;
+        let mut out = String::new();
+        let mut used = 0;
+        for ch in text.chars() {
+            let adv = self.advance_sized(ch, bold, small);
+            if used + adv + dots > room {
+                break;
+            }
+            out.push(ch);
+            used += adv;
+        }
+        format!("{}...", out.trim_end())
+    }
+
+    /// `draw_prose`, at the normal size or (`small`) the smaller one, whose
+    /// rows are `small_h` tall.
+    pub fn draw_prose_sized<S: Surface>(&mut self, s: &mut S, x: i32, y: i32, text: &str, style: Style, max_x: i32, small: bool) -> i32 {
         let fg = if style.inverse { WHITE } else { BLACK };
         let extra = if style.bold { PROSE_BOLD_EXTRA } else { 0 };
-        let (cell_w, cell_h) = (self.cell_w, self.cell_h);
+        let cell_w = self.cell_w;
+        let (cell_h, px, base) = if small { (self.small_h, self.small_px, self.small_baseline) } else { (self.cell_h, self.prose_px, self.prose_baseline) };
         let mut pen = x;
         // Width of the letter just drawn, for placing a mark over it.
         let mut last_adv = cell_w;
         for ch in text.chars() {
             let mark = is_mark(ch);
-            let Some(adv) = self.prose_advance(ch) else {
+            let Some(adv) = (self.prose.lookup_glyph_index(ch) != 0).then(|| self.prose.metrics(ch, px).advance_width.round() as i32) else {
+                if small {
+                    continue; // left out: see advance_sized
+                }
                 // Not in the prose font: the fixed-width one draws it.
                 if mark {
                     // Centred over the letter before, which ends at the pen.
@@ -202,10 +267,9 @@ impl TextRenderer {
                 s.fill(Rect::new(pen, y, adv, cell_h), BLACK);
             }
             if ch != ' ' {
-                let px = self.prose_px;
-                let (m, bitmap) = self.prose_cache.entry(ch).or_insert_with(|| self.prose.rasterize(ch, px));
+                let (m, bitmap) = self.prose_cache.entry((ch, small)).or_insert_with(|| self.prose.rasterize(ch, px));
                 let gx = pen + m.xmin;
-                let gy = y + self.prose_baseline - m.ymin - m.height as i32;
+                let gy = y + base - m.ymin - m.height as i32;
                 for row in 0..m.height {
                     let py = gy + row as i32;
                     if py < y || py >= y + cell_h {
@@ -222,7 +286,7 @@ impl TextRenderer {
             }
             if style.underline && adv > 0 {
                 let t = (cell_w / 9).max(2);
-                s.fill(Rect::new(pen, y + self.prose_baseline + t + 1, adv, t), fg);
+                s.fill(Rect::new(pen, y + base + t + 1, adv, t), fg);
             }
             pen += adv;
             if !mark {

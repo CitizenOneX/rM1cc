@@ -6,8 +6,8 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { getSessionMessages, listSessions } from "@anthropic-ai/claude-agent-sdk";
 
-/** `label` is for the tablet's list; `plain` for a terminal line. */
-export type Start = { label: string; plain: string; cwd: string; resume?: string };
+/** `label` and `sub` are the two lines of the tablet's list entry; `plain` is a terminal line. */
+export type Start = { label: string; sub: string; plain: string; cwd: string; resume?: string };
 
 /** Extra folders to offer, one path per line (`~` allowed, `#` comments). */
 export const FOLDERS_FILE = join(homedir(), ".config", "rm1cc", "folders");
@@ -40,27 +40,18 @@ export function place(cwd: string): string {
   return ["main", "master", "trunk"].includes(last) && parts.length > 1 ? parts.at(-2)! : last;
 }
 
-/** One line for a session: its title at the left; project and age in a column at the right. */
-export function sessionLabel(s: { summary: string; cwd: string; lastModified: number }, width: number, now = Date.now()): string {
-  const name = [...place(s.cwd)];
-  const where = `${name.length > 14 ? `${name.slice(0, 13).join("")}…` : name.join("")} ${ago(s.lastModified, now).padStart(3)}`;
-  const title = [...s.summary.replace(/\s+/g, " ").trim()];
-  const room = Math.max(4, width - [...where].length - 2);
-  const shown = title.length > room ? `${title.slice(0, room - 1).join("")}…` : title.join("");
-  return `${shown}${" ".repeat(room - [...shown].length + 2)}${where}`;
-}
-
 /**
  * Recent sessions first, then folders: the ones in FOLDERS_FILE, then the
- * folders of the recent sessions. `width` is the room for a label.
+ * folders of the recent sessions.
  */
-export async function starts(width: number, maxSessions = 5, maxFolders = 5): Promise<Start[]> {
+export async function starts(maxSessions = 5, maxFolders = 5): Promise<Start[]> {
   const all = await listSessions({ limit: 40 });
   const sessions = all.filter((s) => s.cwd && existsSync(s.cwd) && !s.archived);
   const out: Start[] = sessions
     .slice(0, maxSessions)
     .map((s) => ({
-      label: sessionLabel({ summary: s.summary, cwd: s.cwd!, lastModified: s.lastModified }, width),
+      label: s.summary.replace(/\s+/g, " ").trim().slice(0, 120),
+      sub: `${place(s.cwd!)}  -  ${Date.now() - s.lastModified < 90_000 ? "just now" : `${ago(s.lastModified)} ago`}`,
       plain: `${s.summary.replace(/\s+/g, " ").trim().slice(0, 60)}  (${tilde(s.cwd!)}, ${ago(s.lastModified)} ago)`,
       cwd: s.cwd!,
       resume: s.sessionId,
@@ -76,7 +67,7 @@ export async function starts(width: number, maxSessions = 5, maxFolders = 5): Pr
     }
   }
   for (const s of sessions) add(s.cwd!);
-  for (const f of folders.slice(0, maxFolders)) out.push({ label: tail(tilde(f), width), plain: tilde(f), cwd: f });
+  for (const f of folders.slice(0, maxFolders)) out.push({ label: place(f), sub: tilde(f), plain: tilde(f), cwd: f });
   return out;
 }
 
