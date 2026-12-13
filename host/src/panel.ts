@@ -159,16 +159,21 @@ export function layoutWriter(cols: number, rows: number, w: WriterState): PanelL
   ];
   // Each key: id, label, width in cells (the last takes what is left), icon.
   type Key = [id: string, label: string, w: number, icon?: string];
-  const abc = (kw: number): Key => ["abc", "abc", kw, "strokes"];
+  // The ways to write, always in this order, without the one that is open:
+  // keyboard, symbols, drawing, one-character strokes.
+  const kbd = (kw: number): Key => ["keys", "ABC", kw];
+  const sym = (kw: number): Key => ["sym", "?123", kw];
   const draw = (kw: number): Key => ["draw", "Draw", kw, "pen"];
+  const abc = (kw: number): Key => ["abc", "abc", kw, "strokes"];
+  const back = (kw: number): Key => ["back", "Bksp", kw, "backspace"];
   const names: Key[] =
     w.mode === "draw"
-      ? [["close", "Close", 8], abc(6), ["keys", "Kbd", 6], ["undo", "Undo", 8], ["clear", "Clear", 8], ["send", "Send", 0]]
+      ? [["close", "Close", 7], kbd(5), sym(6), abc(5), ["undo", "Undo", 7], ["clear", "Clear", 7], ["send", "Send", 0]]
       : w.mode === "abc"
-        ? [["close", "Close", 6], ["sym", "?123", 6], draw(4), ["keys", "Kbd", 4], ["help", "Help", 5], ["fix", "Fix", 4], ["back", "Bksp", 5], ["space", "Space", 6], ["send", "Send", 0]]
+        ? [["close", "Close", 6], kbd(5), sym(6), draw(4), ["help", "Help", 5], ["fix", "Fix", 5], back(4), ["space", "Space", 6], ["send", "Send", 0]]
         : w.mode === "keys"
-          ? [["close", "Close", 7], ["sym", "?123", 7], abc(6), draw(4), [",", ",", 3], ["space", "Space", 10], [".", ".", 3], ["send", "Send", 0]]
-          : [["close", "Close", 7], abc(6), draw(4), ["keys", "Kbd", 5], ["back", "Bksp", 7], ["space", "Space", 8], ["send", "Send", 0]];
+          ? [["close", "Close", 7], sym(7), draw(4), abc(5), [",", ",", 3], ["space", "Space", 11], [".", ".", 3], ["send", "Send", 0]]
+          : [["close", "Close", 7], kbd(5), draw(4), abc(5), back(5), ["space", "Space", 9], ["send", "Send", 0]];
   let col = 0;
   const keys: SoftKey[] = names.map(([id, label, kw, icon], i) => {
     const key = {
@@ -184,19 +189,16 @@ export function layoutWriter(cols: number, rows: number, w: WriterState): PanelL
     return key;
   });
   if (w.mode === "keys") {
-    // Ten letters wide, centred; Shift and Bksp at the ends of the last row.
-    const wide = QWERTY[0]!.length * KEY_W;
-    const left = Math.floor((cols - wide) / 2);
-    const SIDE = 7;
+    // Backspace ends the top row, as on a real keyboard and well away
+    // from Send; each row starts half a key further in; Shift starts the last.
+    const SIDE = 6;
+    const left = Math.max(0, Math.floor((cols - QWERTY[0]!.length * KEY_W - SIDE) / 2));
     QWERTY.forEach((line, r) => {
-      const last = r === QWERTY.length - 1;
-      const start = left + Math.floor((wide - line.length * KEY_W) / 2);
+      const start = left + r * (KEY_W / 2) + (r === 2 ? KEY_W / 2 : 0);
       const row = boxTop + r * 2;
       line.forEach((ch, c) => keys.push({ id: `q:${ch}`, label: ch.toUpperCase(), col: start + c * KEY_W, row, w: KEY_W, h: 2 }));
-      if (last) {
-        keys.push({ id: "w:shift", label: "Shift", col: start - SIDE, row, w: SIDE, h: 2 });
-        keys.push({ id: "w:back", label: "Bksp", col: start + line.length * KEY_W, row, w: SIDE, h: 2 });
-      }
+      if (r === 0) keys.push({ id: "w:back", label: "Bksp", icon: "backspace", col: start + line.length * KEY_W, row, w: SIDE, h: 2 });
+      if (r === 2) keys.push({ id: "w:shift", label: "Shift", icon: "shift", col: left, row, w: SIDE, h: 2 });
     });
     return { top_row: top, blocks, keys, headerRow, inputRow };
   }

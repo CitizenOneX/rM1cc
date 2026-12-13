@@ -154,7 +154,7 @@ test("the writing panel: keys under the box, symbols replace the box", () => {
   const abc = layoutWriter(48, 29, { mode: "abc", draft: { text: "", shift: 1 }, strokes: 0 });
   assert.deepEqual(abc.ink, { row: 20, h: 7, mode: "graffiti" });
   assert.equal(abc.top_row, 16);
-  assert.deepEqual(abc.keys.map((k) => k.id), ["w:close", "w:sym", "w:draw", "w:keys", "w:help", "w:fix", "w:back", "w:space", "w:send"]);
+  assert.deepEqual(abc.keys.map((k) => k.id), ["w:close", "w:keys", "w:sym", "w:draw", "w:help", "w:fix", "w:back", "w:space", "w:send"]);
   const header = abc.blocks[1]!;
   assert.ok(header.k === "text" && header.lines[0]![0]!.s.endsWith("Shift") && header.lines[0]![0]!.s.startsWith("letters"));
 
