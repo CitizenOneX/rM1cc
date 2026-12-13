@@ -237,7 +237,7 @@ let tablet: Tablet | null = null;
 let panel: Panel | null = null;
 const MODES: PermissionMode[] = ["auto", "default", "acceptEdits", "plan"];
 const MODE_NAMES: Partial<Record<PermissionMode, string>> = { auto: "Auto", default: "Manual", acceptEdits: "Accept edits", plan: "Plan" };
-const modeLabel = () => `Mode: ${MODE_NAMES[mode] ?? mode}`;
+const modeName = (m: PermissionMode = mode) => MODE_NAMES[m] ?? m;
 /** Sessions start in Auto, as Claude Code does elsewhere here; RM1CC_MODE=default (or another mode) overrides. */
 const START_MODE = (process.env.RM1CC_MODE as PermissionMode | undefined) ?? "auto";
 let mode: PermissionMode = START_MODE;
@@ -246,7 +246,7 @@ function setMode(next: PermissionMode): void {
   void session.setPermissionMode(next).then(
     () => {
       mode = next;
-      panel?.setModeLabel(modeLabel());
+      view?.invalidate();
       say(`[mode ${mode}]`);
     },
     (e) => say(`[mode change failed: ${e}]`),
@@ -258,11 +258,10 @@ let battery = "";
 function startTablet(): void {
   if (tablet) return tablet.connect();
   tablet = new Tablet();
-  view = new View(tablet, () => ({ status: tabletStatus, rows: transcript.rows(), right: battery }), "a2", SOFT_ROWS);
+  view = new View(tablet, () => ({ status: live ? `${modeName()} · ${tabletStatus}` : tabletStatus, rows: transcript.rows(), right: battery }), "a2", SOFT_ROWS);
   panel = new Panel(tablet, {
     onSoftKey: (key) => {
-      if (key === "refresh") view?.redraw();
-      else if (key === "mode") setMode(MODES[(MODES.indexOf(mode) + 1) % MODES.length]!);
+      if (key === "menu") void menu();
       else if (!panel?.dismiss() && busy) void interrupt();
     },
     onCovered: (rows) => view?.setCovered(rows),
@@ -277,7 +276,6 @@ function startTablet(): void {
       handleLine(text, png ? [png] : []);
     },
   });
-  panel.setModeLabel(modeLabel());
   tablet.on("message", (m) => {
     if (m.t === "hello") {
       tabletSeen = true;
@@ -314,6 +312,33 @@ const setStatus = (text: string) => {
 };
 
 let busy = false;
+/** Claude started or stopped working: the Stop key comes and goes with it. */
+function setBusy(next: boolean): void {
+  busy = next;
+  panel?.setBusy(next);
+}
+
+let menuOpen = false;
+/** The `...` key: the things that are rarely wanted. */
+async function menu(): Promise<void> {
+  // Not over a question that is waiting: opening the menu would dismiss it.
+  if (menuOpen) return void panel?.dismiss(); // a second tap closes it
+  if (!panel || panel.promptOpen || panel.writing) return;
+  menuOpen = true;
+  const choice = await panel.choose({
+    title: "Options",
+    layout: "stack",
+    body: "",
+    choices: [
+      { id: "refresh", label: "Refresh the screen" },
+      ...(live ? [{ id: "", label: "Permission mode", heading: true }, ...MODES.map((m) => ({ id: `mode:${m}`, label: m === mode ? `${modeName(m)} (in use)` : modeName(m) }))] : []),
+      { id: "close", label: "Close" },
+    ],
+  });
+  menuOpen = false;
+  if (choice === "refresh") view?.redraw();
+  else if (choice?.startsWith("mode:")) setMode(choice.slice(5) as PermissionMode);
+}
 /** Prompts sent whose turns have not ended: one sent mid-turn runs as a turn of its own. */
 let outstanding = 0;
 /** The permission request or question being answered; the next one waits for it. */
@@ -494,7 +519,7 @@ const session = new Session({
   events: {
     onReady: (i) => {
       mode = i.permissionMode as PermissionMode;
-      panel?.setModeLabel(modeLabel());
+      view?.invalidate();
       rememberOwn(i.sessionId);
       say(`[ready] model=${i.model} credential=${i.credential} mode=${i.permissionMode} cwd=${i.cwd}`);
     },
@@ -512,7 +537,7 @@ const session = new Session({
     },
     onTurnEnd: (i) => {
       outstanding = Math.max(0, outstanding - 1);
-      busy = outstanding > 0;
+      setBusy(outstanding > 0);
       transcript.endAssistant();
       const how = i.ok ? "ready" : interrupting ? "interrupted" : `stopped: ${i.detail}`;
       interrupting = false;
@@ -555,7 +580,7 @@ function handleLine(text: string, images: Buffer[] = []): void {
   }
   if (text.startsWith("/")) return say(`[unknown command ${text.split(" ")[0]}; commands: /mode /stop /tablet /quit]`);
   outstanding++;
-  busy = true;
+  setBusy(true);
   addUser(text, images);
   tabletStatus = "working…";
   view?.showLatest();

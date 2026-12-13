@@ -199,6 +199,10 @@ pub struct SoftKey {
     /// is cut to fit by the tablet.
     #[serde(default)]
     pub sub: Option<String>,
+    /// A picture drawn in place of the label: "pen" or "strokes". A name
+    /// this renderer does not know falls back to the label.
+    #[serde(default)]
+    pub icon: Option<String>,
 }
 
 /// New contents for one row of the content grid: runs of text, a rule, a

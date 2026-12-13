@@ -10,7 +10,8 @@
 import type { Block, InkArea, Line, SoftKey, TabletMsg } from "./proto.ts";
 import type { Tablet } from "./tablet.ts";
 
-export type SoftKeyId = "esc" | "mode" | "refresh";
+/** "esc" is the Stop key, shown only while Claude works; "menu" the `...` key. */
+export type SoftKeyId = "esc" | "menu";
 /** `left`: a list entry, label at the left. `sub`: a smaller second line under it. `heading`: not a key, a line of text between keys (stack layout). */
 export type Choice = { id: string; label: string; left?: boolean; sub?: string; heading?: boolean };
 export type Prompt = {
@@ -148,16 +149,17 @@ export function layoutWriter(cols: number, rows: number, w: WriterState): PanelL
     { k: "rule", row: top },
     { k: "text", col: 0, row: headerRow, lines: [writerHeader(cols, w), ...inputBlockLines(cols, w.draft.text)] },
   ];
-  const names: [string, string][] =
+  const names: [id: string, label: string, icon?: string][] =
     w.mode === "draw"
-      ? [["close", "Close"], ["abc", "abc"], ["undo", "Undo"], ["clear", "Clear"], ["send", "Send"]]
+      ? [["close", "Close"], ["abc", "abc", "strokes"], ["undo", "Undo"], ["clear", "Clear"], ["send", "Send"]]
       : w.mode === "abc"
-        ? [["close", "Close"], ["sym", "Sym"], ["draw", "Draw"], ["help", "Help"], ["fix", "Fix"], ["back", "Bksp"], ["space", "Space"], ["send", "Send"]]
-        : [["close", "Close"], ["abc", "abc"], ["draw", "Draw"], ["back", "Bksp"], ["space", "Space"], ["send", "Send"]];
+        ? [["close", "Close"], ["sym", "Sym"], ["draw", "Draw", "pen"], ["help", "Help"], ["fix", "Fix"], ["back", "Bksp"], ["space", "Space"], ["send", "Send"]]
+        : [["close", "Close"], ["abc", "abc", "strokes"], ["draw", "Draw", "pen"], ["back", "Bksp"], ["space", "Space"], ["send", "Send"]];
   const kw = Math.floor(cols / (w.mode === "abc" ? 8 : 6));
-  const keys: SoftKey[] = names.map(([id, label], i) => ({
+  const keys: SoftKey[] = names.map(([id, label, icon], i) => ({
     id: `w:${id}`,
     label,
+    ...(icon ? { icon } : {}),
     col: i * kw,
     row: keyRow,
     // The last key takes what is left (Send is double width when drawing).
@@ -181,16 +183,17 @@ export function layoutWriter(cols: number, rows: number, w: WriterState): PanelL
 export function layoutPanel(
   cols: number,
   rows: number,
-  modeLabel: string,
+  busy: boolean,
   prompt: { spec: Prompt; seq: number } | null,
 ): PanelLayout {
   const softRow = rows - SOFT_ROWS;
-  const side = Math.floor(cols / 5);
+  // Input is wide and in the middle, in reach of either hand, and never
+  // moves: Stop's place on the left is simply empty unless Claude is working.
+  const side = Math.floor(cols / 7);
   const keys: SoftKey[] = [
-    { id: "esc", label: "Esc", col: 0, row: softRow, w: side, h: SOFT_ROWS },
-    { id: "mode", label: modeLabel, col: side, row: softRow, w: cols - 3 * side, h: SOFT_ROWS },
-    { id: "refresh", label: "Refresh", col: cols - 2 * side, row: softRow, w: side, h: SOFT_ROWS },
-    { id: "write", label: "Write", col: cols - side, row: softRow, w: side, h: SOFT_ROWS },
+    ...(busy ? [{ id: "esc", label: "Stop", col: 0, row: softRow, w: side, h: SOFT_ROWS }] : []),
+    { id: "write", label: "Input", col: side, row: softRow, w: cols - 2 * side, h: SOFT_ROWS },
+    { id: "menu", label: "...", col: cols - side, row: softRow, w: side, h: SOFT_ROWS },
   ];
   if (!prompt) return { top_row: softRow, blocks: [], keys };
 
@@ -245,7 +248,7 @@ export class Panel {
   #tablet: Tablet;
   #cols = 0;
   #rows = 0;
-  #modeLabel = "Mode";
+  #busy = false;
   #seq = 0;
   #open: { spec: Prompt; seq: number; resolve: (id: string | null) => void } | null = null;
   #writer: WriterState | null = null;
@@ -300,10 +303,12 @@ export class Panel {
     return this.#writer !== null;
   }
 
-  setModeLabel(label: string): void {
-    if (label === this.#modeLabel) return;
-    this.#modeLabel = label;
-    if (!this.#open && !this.#writer) this.#send();
+  /** Claude is working (so there is something to stop), or not. */
+  setBusy(busy: boolean): void {
+    if (busy === this.#busy) return;
+    this.#busy = busy;
+    // The writing panel has its own keys and may hold a stroke in progress: leave it be.
+    if (this.#open || !this.#writer) this.#send();
   }
 
   /** Open or close the writing panel. What was written is kept. */
@@ -380,7 +385,7 @@ export class Panel {
 
   #tap(key: string): void {
     const open = this.#open;
-    if (key === "esc" || key === "mode" || key === "refresh") return this.#h.onSoftKey(key);
+    if (key === "esc" || key === "menu") return this.#h.onSoftKey(key);
     if (key === "write") return this.toggleWriter();
     if (open) {
       if (key.startsWith(`p${open.seq}:`)) this.#settle(key.slice(`p${open.seq}:`.length));
@@ -496,7 +501,7 @@ export class Panel {
     if (this.#rows === 0) return; // no hello yet
     const p: PanelLayout =
       this.#open || !this.#writer
-        ? layoutPanel(this.#cols, this.#rows, this.#modeLabel, this.#open)
+        ? layoutPanel(this.#cols, this.#rows, this.#busy, this.#open)
         : (({ headerRow: _h, inputRow: _i, ...rest }) => rest)(layoutWriter(this.#cols, this.#rows, this.#writer));
     // Growing: the view must stop drawing under the panel before it
     // appears. Shrinking: the tablet clears the area first, then the view

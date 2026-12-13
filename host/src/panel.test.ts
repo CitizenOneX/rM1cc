@@ -31,18 +31,20 @@ test("wrap breaks at spaces and splits long words", () => {
 });
 
 test("soft keys fill the bottom rows; a prompt stacks above them", () => {
-  const idle = layoutPanel(48, 29, "Mode: default", null);
+  const idle = layoutPanel(48, 29, false, null);
   assert.equal(idle.top_row, 27);
-  assert.deepEqual(idle.keys.map((k) => [k.id, k.col, k.w]), [["esc", 0, 9], ["mode", 9, 21], ["refresh", 30, 9], ["write", 39, 9]]);
+  assert.deepEqual(idle.keys.map((k) => [k.id, k.col, k.w]), [["write", 6, 36], ["menu", 42, 6]]);
+  // Stop appears while Claude works, and Input stays where it was.
+  assert.deepEqual(layoutPanel(48, 29, true, null).keys.map((k) => [k.id, k.label, k.col, k.w]), [["esc", "Stop", 0, 6], ["write", "Input", 6, 36], ["menu", "...", 42, 6]]);
 
   const spec = { title: "Allow Bash?", body: "$ ls", layout: "row" as const, choices: [{ id: "1", label: "1 Allow once" }, { id: "3", label: "3 Deny" }] };
-  const p = layoutPanel(48, 29, "Mode: default", { spec, seq: 7 });
+  const p = layoutPanel(48, 29, false, { spec, seq: 7 });
   // rule + title + 1 body line + 3 key rows above the soft keys
   assert.equal(p.top_row, 27 - 6);
-  assert.deepEqual(p.keys.slice(4).map((k) => [k.id, k.col, k.row, k.w, k.h]), [["p7:1", 0, 24, 24, 3], ["p7:3", 24, 24, 24, 3]]);
+  assert.deepEqual(p.keys.slice(2).map((k) => [k.id, k.col, k.row, k.w, k.h]), [["p7:1", 0, 24, 24, 3], ["p7:3", 24, 24, 24, 3]]);
   for (const k of p.keys) assert.ok(k.col >= 0 && k.col + k.w <= 48 && k.row >= p.top_row && k.row + k.h <= 29);
 
-  const long = layoutPanel(48, 29, "m", { spec: { ...spec, body: "word ".repeat(400) }, seq: 1 });
+  const long = layoutPanel(48, 29, false, { spec: { ...spec, body: "word ".repeat(400) }, seq: 1 });
   assert.ok(long.top_row >= 29 / 3, "a long body must leave room for the transcript");
 });
 

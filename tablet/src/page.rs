@@ -149,6 +149,50 @@ pub fn key_rect(g: &Grid, key: &SoftKey) -> Rect {
     Rect::new(g.margin_x + key.col * g.cell_w, g.content_top + key.row * g.cell_h, key.w * g.cell_w, key.h * g.cell_h)
 }
 
+/// A line `thick` pixels wide through `points`, which are in units of `k` pixels from (ox, oy).
+fn polyline<S: Surface>(s: &mut S, points: &[(i32, i32)], ox: i32, oy: i32, k: i32, thick: i32, colour: u16) {
+    for pair in points.windows(2) {
+        let ((ax, ay), (bx, by)) = ((pair[0].0 * k, pair[0].1 * k), (pair[1].0 * k, pair[1].1 * k));
+        let steps = (bx - ax).abs().max((by - ay).abs()).max(1);
+        for i in 0..=steps {
+            let (x, y) = (ax + (bx - ax) * i / steps, ay + (by - ay) * i / steps);
+            s.fill(Rect::new(ox + x - thick / 2, oy + y - thick / 2, thick, thick), colour);
+        }
+    }
+}
+
+/// A pencil, point down and to the left, in a box 24 units square.
+const PENCIL: [&[(i32, i32)]; 3] = [
+    &[(3, 21), (6, 14), (16, 4), (20, 8), (10, 18), (3, 21)],
+    &[(6, 14), (10, 18)],
+    &[(13, 7), (17, 11)],
+];
+/// One handwriting stroke (a "k": down to the left, a loop, down to the right), 10 units by 16.
+const LETTER_STROKE: [(i32, i32); 5] = [(10, 0), (1, 9), (1, 4), (4, 7), (10, 16)];
+
+/// Draw the icon `name` centred in `r`, `k` pixels to the unit. False if there is no such icon.
+fn draw_icon<S: Surface>(s: &mut S, name: &str, r: Rect, k: i32, colour: u16) -> bool {
+    let k = k.max(1);
+    let thick = k + 1;
+    // "strokes": the pencil, then a letter stroke with a dot where it starts.
+    let units = match name {
+        "pen" => 24,
+        "strokes" => 24 + 3 + 10,
+        _ => return false,
+    };
+    let (ox, oy) = (r.x + (r.w - units * k) / 2, r.y + (r.h - 24 * k) / 2);
+    for part in PENCIL {
+        polyline(s, part, ox, oy, k, thick, colour);
+    }
+    if name == "strokes" {
+        let (lx, ly) = (ox + 27 * k, oy + 4 * k);
+        polyline(s, &LETTER_STROKE, lx, ly, k, thick, colour);
+        let dot = 2 * thick;
+        s.fill(Rect::new(lx + 10 * k - dot / 2, ly - dot / 2, dot, dot), colour);
+    }
+    true
+}
+
 /// A bordered box with a centred bold label; filled black while pressed.
 pub fn draw_key<S: Surface>(s: &mut S, t: &mut TextRenderer, key: &SoftKey, pressed: bool) {
     let g = Grid::for_renderer(t);
@@ -170,6 +214,9 @@ pub fn draw_key<S: Surface>(s: &mut S, t: &mut TextRenderer, key: &SoftKey, pres
         let detail = Style { bold: false, inverse: pressed, underline: false };
         let sub = t.fit_prose(sub, false, true, max_x - x);
         t.draw_prose_sized(s, x, top + g.cell_h, &sub, detail, max_x, true);
+        return;
+    }
+    if key.icon.as_deref().is_some_and(|name| draw_icon(s, name, r, g.cell_h / 20, if pressed { WHITE } else { BLACK })) {
         return;
     }
     let label = truncate(&key.label, (key.w - if key.left { 2 } else { 1 }).max(0) as usize);
@@ -257,7 +304,7 @@ mod tests {
     fn keys_draw_inside_their_rect_and_invert_when_pressed() {
         let mut t = TextRenderer::new(28);
         let g = Grid::for_renderer(&t);
-        let key = SoftKey { id: "a".into(), label: "Deny".into(), col: 32, row: 24, w: 16, h: 3, left: false, sub: None };
+        let key = SoftKey { id: "a".into(), label: "Deny".into(), col: 32, row: 24, w: 16, h: 3, left: false, sub: None, icon: None };
         let r = key_rect(&g, &key);
         assert_eq!((r.w, r.h), (16 * 28, 3 * 60));
         let count = |s: &MemSurface| {
