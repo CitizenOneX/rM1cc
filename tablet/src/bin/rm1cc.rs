@@ -353,26 +353,22 @@ fn draw_sleep_picture(fb: &mut Framebuffer) -> bool {
     true
 }
 
-/// Seconds the tablet has spent suspended since it was switched on.
-fn suspended_secs() -> f64 {
-    let read = |clock| {
-        let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-        unsafe { libc::clock_gettime(clock, &mut t) };
-        t.tv_sec as f64 + t.tv_nsec as f64 / 1e9
-    };
-    read(libc::CLOCK_BOOTTIME) - read(libc::CLOCK_MONOTONIC)
+/// How many times the tablet has tried to sleep, whether or not it got
+/// there (a second press of the button can turn it back within a second).
+fn sleep_attempts() -> u64 {
+    let read = |name: &str| std::fs::read_to_string(format!("/sys/power/suspend_stats/{name}")).ok().and_then(|s| s.trim().parse::<u64>().ok()).unwrap_or(0);
+    read("success") + read("fail")
 }
 
 /// Put the tablet to sleep, as its own interface does, and return when it
 /// wakes (the power button). The screen shows the tablet's sleep picture
-/// meanwhile. Afterwards the page is back, with a status line saying the
-/// Mac is being looked for; the returned pixels are the real status line,
-/// to put back once the Mac is heard from.
+/// meanwhile. Afterwards the screen is blank but for a status line saying
+/// the Mac is being looked for: nothing on the page would answer a tap
+/// until the Mac is back. The returned pixels are the page as it was, to
+/// show again if the link turns out to have survived.
 fn sleep(fb: &mut Framebuffer, text: &mut TextRenderer) -> Vec<u8> {
     let screen = Rect::new(0, 0, SCREEN_W, SCREEN_H);
-    let bar = Grid::for_renderer(text).status_rect();
     let saved = fb.copy(screen);
-    let status = fb.copy(bar);
     let picture = draw_sleep_picture(fb);
     if !picture {
         fb.fill(screen, WHITE);
@@ -385,21 +381,21 @@ fn sleep(fb: &mut Framebuffer, text: &mut TextRenderer) -> Vec<u8> {
         let _ = std::fs::write("/tmp/rm1cc-asleep.raw", fb.copy(screen));
     }
     // The request returns at once; the sleep itself starts a moment later.
-    // It is over when the time spent suspended has grown.
-    let before = suspended_secs();
+    // It is over when the kernel has counted one more attempt.
+    let before = sleep_attempts();
     let asked = std::process::Command::new("systemctl").arg("suspend").status().is_ok_and(|s| s.success());
     let started = Instant::now();
-    while asked && suspended_secs() < before + 0.5 && started.elapsed() < Duration::from_secs(20) {
+    while asked && sleep_attempts() == before && started.elapsed() < Duration::from_secs(20) {
         std::thread::sleep(Duration::from_millis(100));
     }
-    if suspended_secs() < before + 0.5 {
+    if sleep_attempts() == before {
         send(&TabletMsg::Log { msg: "the tablet did not go to sleep".into() });
     }
-    fb.paste(screen, &saved);
-    page::draw_status(fb, text, "awake - looking for the Mac...", "", false);
+    fb.fill(screen, WHITE);
+    page::draw_status(fb, text, "awake - connecting to the Mac...", "", false);
     refresh(fb, screen, Waveform::Gc16, UpdateMode::Full);
     send(&TabletMsg::Awake);
-    status
+    saved
 }
 
 fn notice(fb: &mut Framebuffer, text: &mut TextRenderer, left: &str) {
@@ -508,15 +504,15 @@ fn run(cell_w: i32) -> io::Result<&'static str> {
     // When the tablet last woke: button presses from before that are stale
     // (the press that woke it among them).
     let mut woke: Option<Instant> = None;
-    // After waking: the status line from before the sleep, shown again as
-    // soon as the Mac says anything (the link is alive).
-    let mut real_status: Option<Vec<u8>> = None;
+    // After waking: the screen from before the sleep, shown again as soon
+    // as the Mac says anything (the link is alive).
+    let mut before_sleep: Option<Vec<u8>> = None;
     loop {
         let event = match rx.recv_timeout(Duration::from_secs(15)) {
             Ok(event) => event,
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 if idle.is_some_and(|limit| active.elapsed() >= limit) {
-                    real_status = Some(sleep(&mut fb, &mut text));
+                    before_sleep = Some(sleep(&mut fb, &mut text));
                     woke = Some(Instant::now());
                     active = Instant::now();
                 }
@@ -526,10 +522,10 @@ fn run(cell_w: i32) -> io::Result<&'static str> {
         };
         active = Instant::now();
         if matches!(event, Event::Host(_)) {
-            if let Some(pixels) = real_status.take() {
-                let bar = Grid::for_renderer(&text).status_rect();
-                fb.paste(bar, &pixels);
-                let _ = fb.update(bar, Waveform::Du, UpdateMode::Partial);
+            if let Some(pixels) = before_sleep.take() {
+                let screen = Rect::new(0, 0, SCREEN_W, SCREEN_H);
+                fb.paste(screen, &pixels);
+                refresh(&mut fb, screen, Waveform::Gc16, UpdateMode::Full);
             }
         }
         match event {
@@ -537,7 +533,7 @@ fn run(cell_w: i32) -> io::Result<&'static str> {
                 if woke.is_some_and(|w| at < w + Duration::from_secs(1)) {
                     continue;
                 }
-                real_status = Some(sleep(&mut fb, &mut text));
+                before_sleep = Some(sleep(&mut fb, &mut text));
                 woke = Some(Instant::now());
                 active = Instant::now();
             }
@@ -824,8 +820,7 @@ fn run(cell_w: i32) -> io::Result<&'static str> {
                 // After a sleep the link is usually gone, and the Mac is
                 // already trying to come back: it starts this program
                 // afresh, which ends this one. Keep the screen for it.
-                if woke.is_some() {
-                    notice(&mut fb, &mut text, "awake - reconnecting to the Mac...");
+                if before_sleep.is_some() {
                     let until = Instant::now() + REJOIN;
                     while let Some(left) = until.checked_duration_since(Instant::now()) {
                         if let Ok(Event::ExitChord) = rx.recv_timeout(left) {
