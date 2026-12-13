@@ -20,10 +20,13 @@ export type Block =
 
 /**
  * A strip of a picture, one row tall and `w` pixels wide, starting `x`
- * pixels from the left edge of the grid. `data` is base64 of cell_h lines
- * of ceil(w / 8) bytes, most significant bit first; a set bit is black.
+ * pixels from the left edge of the grid. `data` is base64 of cell_h lines.
+ * Without `depth` a line is ceil(w / 8) bytes, most significant bit first,
+ * and a set bit is black. With `depth: 4` (only for a tablet whose hello
+ * says `grey: 4`) a line is ceil(w / 2) bytes, high nibble first, and a
+ * pixel is a grey level from 0 (black) to 15 (white).
  */
-export type Bits = { x: number; w: number; data: string };
+export type Bits = { x: number; w: number; data: string; depth?: 4 };
 
 export type PageWaveform = "du" | "a2" | "gc16";
 
@@ -88,6 +91,8 @@ export type TabletMsg =
       prose?: number[];
       /** Pixels a bold prose character is wider by. */
       prose_bold?: number;
+      /** Bits per pixel of the deepest picture strips it understands (4: sixteen greys). */
+      grey?: number;
     }
   /** Sent at start and every minute. */
   | { t: "status"; battery: number; charging: boolean }

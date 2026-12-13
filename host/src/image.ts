@@ -8,10 +8,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { inflateSync } from "node:zlib";
 
-/** One byte per pixel: 1 is ink. */
-export type Bitmap = { w: number; h: number; px: Uint8Array };
-/** A strip of a picture as wide as `w` pixels and one row tall: rows of bits, most significant first, base64. */
-export type Strip = { x: number; w: number; data: string };
+/**
+ * One byte per pixel. Black and white: 1 is ink. With `grey`, a level from
+ * 0 (black) to 15 (white), for a tablet that can show sixteen greys.
+ */
+export type Bitmap = { w: number; h: number; px: Uint8Array; grey?: boolean };
+/** A strip of a picture `w` pixels wide and one row tall, packed as the protocol's `Bits`. */
+export type Strip = { x: number; w: number; data: string; depth?: 4 };
 
 type Grey = { w: number; h: number; px: Uint8Array };
 
@@ -132,6 +135,39 @@ export function dither(src: Grey): Bitmap {
   return { w: src.w, h: src.h, px };
 }
 
+/** Greys to the sixteen levels the screen has, by error diffusion, so gradients stay smooth. */
+export function dither16(src: Grey): Bitmap {
+  const err = Float32Array.from(src.px);
+  const px = new Uint8Array(src.w * src.h);
+  for (let y = 0; y < src.h; y++) {
+    for (let x = 0; x < src.w; x++) {
+      const i = y * src.w + x;
+      const old = err[i]!;
+      const level = Math.max(0, Math.min(15, Math.round(old / 17)));
+      px[i] = level;
+      const e = old - level * 17;
+      if (x + 1 < src.w) err[i + 1]! += (e * 7) / 16;
+      if (y + 1 < src.h) {
+        if (x > 0) err[i + src.w - 1]! += (e * 3) / 16;
+        err[i + src.w]! += (e * 5) / 16;
+        if (x + 1 < src.w) err[i + src.w + 1]! += e / 16;
+      }
+    }
+  }
+  return { w: src.w, h: src.h, px, grey: true };
+}
+
+/**
+ * Whether a picture has enough mid-tones to be worth showing in greys (a
+ * photograph, a shaded or coloured diagram). Black-on-white line work is
+ * better left black and white: it refreshes faster and without a flash.
+ */
+export function hasTones(src: Grey): boolean {
+  let mid = 0;
+  for (const v of src.px) if (v > 48 && v < 208) mid++;
+  return mid > src.px.length * 0.04;
+}
+
 /** Fit a greyscale picture to the page: shrunk to fit, or a small one enlarged up to three times. */
 export function fit(src: Grey, maxW: number, maxH: number): Grey {
   const up = Math.min(3, Math.floor(maxW / src.w), Math.floor(maxH / src.h));
@@ -143,32 +179,59 @@ export function fit(src: Grey, maxW: number, maxH: number): Grey {
 /** Cut a bitmap into strips `rowH` pixels tall (the last padded with white). */
 export function strips(bm: Bitmap, rowH: number, x = 0): Strip[] {
   const out: Strip[] = [];
-  const bytes = Math.ceil(bm.w / 8);
+  const bytes = bm.grey ? Math.ceil(bm.w / 2) : Math.ceil(bm.w / 8);
   for (let top = 0; top < bm.h; top += rowH) {
-    const buf = Buffer.alloc(bytes * rowH);
+    // Grey padding is white (15); black-and-white padding is no ink (0).
+    const buf = Buffer.alloc(bytes * rowH, bm.grey ? 0xff : 0);
     for (let y = 0; y < rowH && top + y < bm.h; y++) {
       for (let x = 0; x < bm.w; x++) {
-        if (bm.px[(top + y) * bm.w + x]) buf[y * bytes + (x >> 3)]! |= 0x80 >> (x & 7);
+        const v = bm.px[(top + y) * bm.w + x]!;
+        const at = y * bytes + (bm.grey ? x >> 1 : x >> 3);
+        if (bm.grey) buf[at] = x & 1 ? (buf[at]! & 0xf0) | v : (buf[at]! & 0x0f) | (v << 4);
+        else if (v) buf[at]! |= 0x80 >> (x & 7);
       }
     }
-    out.push({ x, w: bm.w, data: buf.toString("base64") });
+    out.push({ x, w: bm.w, data: buf.toString("base64"), ...(bm.grey ? { depth: 4 as const } : {}) });
   }
   return out;
 }
 
 const cache = new Map<string, Bitmap | null>();
 
+/** Images fetched from the web this session, by address ("" for one that could not be fetched). */
+const fetched = new Map<string, string>();
+let fetchDir = "";
+
+/** Download an image to a temporary file; "" if that fails. One try per address. */
+function fetchImage(url: string): string {
+  const known = fetched.get(url);
+  if (known !== undefined) return known;
+  let file = "";
+  try {
+    fetchDir ||= mkdtempSync(join(tmpdir(), "rm1cc-web-"));
+    file = join(fetchDir, `image-${fetched.size}`);
+    execFileSync("curl", ["-fsSL", "--max-time", "12", "--max-filesize", String(32 * 1024 * 1024), "-A", "rm1cc", "-o", file, url], { stdio: "ignore", timeout: 15_000 });
+  } catch {
+    file = "";
+  }
+  fetched.set(url, file);
+  return file;
+}
+
 /**
- * An image file (PNG, JPEG, anything macOS can read) as a bitmap that fits
- * `maxW` x `maxH`, or null if it cannot be read. Results are remembered
- * until the file changes.
+ * An image (a file, or an http(s) address) as a bitmap that fits `maxW` x
+ * `maxH`, or null if it cannot be read. PNG, JPEG and anything else macOS
+ * can read. With `grey`, a picture with mid-tones comes back in sixteen
+ * greys; line work stays black and white. Results are remembered until
+ * the file changes.
  */
-export function loadImage(path: string, maxW: number, maxH: number): Bitmap | null {
+export function loadImage(src: string, maxW: number, maxH: number, grey = false): Bitmap | null {
+  const path = /^https?:\/\//i.test(src) ? fetchImage(src) : src;
   let key: string;
   try {
     const st = statSync(path);
     if (!st.isFile() || st.size > 64 * 1024 * 1024) return null;
-    key = `${path}:${st.size}:${st.mtimeMs}:${maxW}x${maxH}`;
+    key = `${path}:${st.size}:${st.mtimeMs}:${maxW}x${maxH}:${grey}`;
   } catch {
     return null;
   }
@@ -179,7 +242,8 @@ export function loadImage(path: string, maxW: number, maxH: number): Bitmap | nu
     // sips (part of macOS) reads most formats and shrinks big pictures cheaply.
     const png = join(dir, "image.png");
     execFileSync("sips", ["-s", "format", "png", "-Z", String(Math.max(maxW, maxH)), path, "--out", png], { stdio: "ignore", timeout: 15_000 });
-    result = dither(fit(decodePng(readFileSync(png)), maxW, maxH));
+    const fitted = fit(decodePng(readFileSync(png)), maxW, maxH);
+    result = grey && hasTones(fitted) ? dither16(fitted) : dither(fitted);
   } catch {
     result = null;
   } finally {

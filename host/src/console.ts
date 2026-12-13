@@ -289,7 +289,8 @@ function startTablet(): void {
       transcript.setMeasure(process.env.RM1CC_MONO ? Measure.cells() : new Measure(m.cell_w, m.prose, m.prose_bold));
       transcript.setWidth(m.cols);
       cell = { w: m.cell_w, h: m.cell_h, cols: m.cols };
-      setPictures({ rowH: m.cell_h, load: (src, maxW) => loadImage(imagePath(src), maxW, PICTURE_ROWS * m.cell_h) });
+      const grey = (m.grey ?? 1) >= 4 && !process.env.RM1CC_NO_GREY;
+      setPictures({ rowH: m.cell_h, load: (src, maxW) => loadImage(imagePath(src), maxW, PICTURE_ROWS * m.cell_h, grey) });
       view?.invalidate();
     } else if (m.t === "status") {
       // Shown only when it matters: the bar is short.
@@ -386,9 +387,9 @@ const DRAWING_ROWS = 6;
 /** The tablet's text cell and grid width, once it has said hello. */
 let cell: { w: number; h: number; cols: number } | null = null;
 
-/** Where an image named in a reply is on this computer ("" for one on the web). */
+/** Where an image named in a reply is: a file on this computer, or its web address as it is. */
 function imagePath(src: string): string {
-  if (/^https?:/i.test(src)) return "";
+  if (/^https?:/i.test(src)) return src;
   let path = src.replace(/^file:\/\//, "");
   try {
     path = decodeURIComponent(path);
