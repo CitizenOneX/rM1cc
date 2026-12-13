@@ -192,13 +192,19 @@ export function layoutPanel(
   rows: number,
   soft: SoftRow,
   prompt: { spec: Prompt; seq: number } | null,
+  /** Keys to show in the bottom row in place of the usual ones (ids already final). */
+  own?: { id: string; label: string }[],
 ): PanelLayout {
   const softRow = rows - SOFT_ROWS;
   // Input is wide and in the middle, in reach of either hand, and never
   // moves: Stop's place on the left is simply empty unless Claude is working.
   const side = Math.floor(cols / 7);
-  const keys: SoftKey[] =
-    soft === "none"
+  const keys: SoftKey[] = own
+    ? own.map((k, i) => {
+        const w = Math.floor(cols / own.length);
+        return { id: k.id, label: k.label, col: i * w, row: softRow, w: i === own.length - 1 ? cols - i * w : w, h: SOFT_ROWS };
+      })
+    : soft === "none"
       ? []
       : [
           ...(soft === "busy" ? [{ id: "esc", label: "Stop", col: 0, row: softRow, w: side, h: SOFT_ROWS }] : []),
@@ -261,6 +267,8 @@ export class Panel {
   #rows = 0;
   #busy = false;
   #live = false;
+  /** Choices standing in the bottom key row (see `chooseSoft`). */
+  #soft: { choices: Choice[]; seq: number; resolve: (id: string | null) => void } | null = null;
   #seq = 0;
   #open: { spec: Prompt; seq: number; resolve: (id: string | null) => void } | null = null;
   #writer: WriterState | null = null;
@@ -387,6 +395,30 @@ export class Panel {
     });
   }
 
+  /**
+   * Offer choices as the bottom row of keys, where they hide nothing of
+   * the page, and wait for a tap. Resolves null if the signal aborts.
+   */
+  chooseSoft(choices: Choice[], signal?: AbortSignal): Promise<string | null> {
+    this.#soft?.resolve(null);
+    this.#soft = null;
+    if (signal?.aborted) return Promise.resolve(null);
+    return new Promise((resolve) => {
+      const mine = { choices, seq: ++this.#seq, resolve };
+      this.#soft = mine;
+      signal?.addEventListener("abort", () => this.#soft === mine && this.#settleSoft(null), { once: true });
+      if (this.#open || !this.#writer) this.#send();
+    });
+  }
+
+  #settleSoft(id: string | null): void {
+    const soft = this.#soft;
+    if (!soft) return;
+    this.#soft = null;
+    if (this.#open || !this.#writer) this.#send();
+    soft.resolve(id);
+  }
+
   /** Close the open prompt, if any, without an answer. */
   dismiss(): boolean {
     if (!this.#open) return false;
@@ -406,6 +438,8 @@ export class Panel {
     const open = this.#open;
     if (key === "esc" || key === "menu") return this.#h.onSoftKey(key);
     if (key === "write") return this.#live ? this.toggleWriter() : undefined;
+    // Not while a question is open above them: that is answered first.
+    if (this.#soft && key.startsWith(`k${this.#soft.seq}:`)) return open ? undefined : this.#settleSoft(key.slice(`k${this.#soft.seq}:`.length));
     if (open) {
       if (key.startsWith(`p${open.seq}:`)) this.#settle(key.slice(`p${open.seq}:`.length));
       return;
@@ -520,7 +554,13 @@ export class Panel {
     if (this.#rows === 0) return; // no hello yet
     const p: PanelLayout =
       this.#open || !this.#writer
-        ? layoutPanel(this.#cols, this.#rows, !this.#live ? "none" : this.#busy ? "busy" : "idle", this.#open)
+        ? layoutPanel(
+            this.#cols,
+            this.#rows,
+            !this.#live ? "none" : this.#busy ? "busy" : "idle",
+            this.#open,
+            this.#soft?.choices.map((c) => ({ id: `k${this.#soft!.seq}:${c.id}`, label: c.label })),
+          )
         : (({ headerRow: _h, inputRow: _i, ...rest }) => rest)(layoutWriter(this.#cols, this.#rows, this.#writer));
     // Growing: the view must stop drawing under the panel before it
     // appears. Shrinking: the tablet clears the area first, then the view

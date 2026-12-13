@@ -114,6 +114,8 @@ async function askBoth(
   macPrompt: string,
   tabletPrompt: Prompt,
   signal: AbortSignal,
+  /** Show the choices as the bottom row of keys (nothing of the page is hidden), not as a prompt. */
+  soft = false,
 ): Promise<{ line: string } | { tap: string } | null> {
   if (signal.aborted) return null;
   const mine = new AbortController();
@@ -121,7 +123,7 @@ async function askBoth(
   signal.addEventListener("abort", stop, { once: true });
   const typed = ask(macPrompt).then((line) => ({ line }));
   const tapped = panel
-    ? panel.choose(tabletPrompt, mine.signal).then((id) => (id === null ? null : { tap: id }))
+    ? (soft ? panel.chooseSoft(tabletPrompt.choices, mine.signal) : panel.choose(tabletPrompt, mine.signal)).then((id) => (id === null ? null : { tap: id }))
     : new Promise<null>((res) => mine.signal.addEventListener("abort", () => res(null), { once: true }));
   const answer = await Promise.race([typed, tapped]);
   signal.removeEventListener("abort", stop);
@@ -440,22 +442,35 @@ async function follow(id: string, dir: string): Promise<boolean> {
     });
   }, 1500);
   say("\nFollowing this session read-only. It updates as the other client works.");
-  const answer = await askBoth(
-    "t = take over (only if nothing else is using it), b = back to the list> ",
-    {
-      title: "Following, read-only",
-      body: "Take over only if no other client is using this session.",
-      choices: [
-        { id: "b", label: "Back to list" },
-        { id: "t", label: "Take over" },
-      ],
-      layout: "row",
-    },
-    new AbortController().signal,
-  );
+  const never = new AbortController().signal;
+  const read = (a: { line: string } | { tap: string } | null, none: string) => (a === null ? none : "tap" in a ? a.tap : a.line.trim().toLowerCase());
+  let take = false;
+  for (;;) {
+    // The two keys sit in the bottom row, so the whole page stays readable.
+    const first = await askBoth(
+      "t = take over (only if nothing else is using it), b = back to the list> ",
+      { title: "", body: "", choices: [{ id: "b", label: "Back to list" }, { id: "t", label: "Take over" }], layout: "row" },
+      never,
+      true,
+    );
+    if (read(first, "b") !== "t") break;
+    const sure = await askBoth(
+      "Take over? Two clients writing to one session can corrupt it. y/n> ",
+      {
+        title: "Take over this session?",
+        body: "Only if no other client is using it.",
+        choices: [{ id: "n", label: "Cancel" }, { id: "y", label: "Take over" }],
+        layout: "row",
+      },
+      never,
+    );
+    if (read(sure, "n").startsWith("y")) {
+      take = true;
+      break;
+    }
+  }
   clearInterval(timer);
-  const choice = answer === null ? "b" : "tap" in answer ? answer.tap : answer.line.trim().toLowerCase();
-  return choice === "t";
+  return take;
 }
 
 if (argv.includes("--pick")) {

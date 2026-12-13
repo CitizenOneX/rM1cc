@@ -49,6 +49,11 @@ tools/doctor.sh
 These keys appear once a session is open (not on the start list). A new
 session opens with the writing panel already up.
 
+While a panel is open over the bottom of the page, the rows left in view
+show the end of the page (the newest text), and the whole page comes back
+when the panel closes. A session opened read-only keeps its two keys,
+**Back to list** and **Take over**, in the bottom row so nothing is hidden.
+
 The status bar shows the permission mode. Sessions start in Auto;
 `RM1CC_MODE=default` starts them in Manual.
 
