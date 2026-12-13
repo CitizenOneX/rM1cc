@@ -39,6 +39,45 @@ pub enum Block {
     Text { col: i32, row: i32, lines: Vec<Vec<Run>> },
     /// A horizontal rule across the content width, centred in `row`.
     Rule { row: i32 },
+    /// One row of a picture.
+    Bits {
+        row: i32,
+        #[serde(flatten)]
+        bits: Bits,
+    },
+}
+
+/// A strip of a picture, one row tall and `w` pixels wide, starting `x`
+/// pixels from the left edge of the grid. `data` is base64 of cell_h lines
+/// of ceil(w / 8) bytes, most significant bit first; a set bit is black.
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+pub struct Bits {
+    pub x: i32,
+    pub w: i32,
+    pub data: String,
+}
+
+/// Decode standard base64; padding and anything that is not base64 is skipped.
+pub fn base64(text: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(text.len() / 4 * 3);
+    let (mut acc, mut bits) = (0u32, 0);
+    for c in text.bytes() {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => continue,
+        };
+        acc = (acc << 6) | v as u32;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+        }
+    }
+    out
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq, Default)]
@@ -162,8 +201,8 @@ pub struct SoftKey {
     pub sub: Option<String>,
 }
 
-/// New contents for one row of the content grid: runs of text, a rule, or
-/// (with neither) blank.
+/// New contents for one row of the content grid: runs of text, a rule, a
+/// strip of a picture, or (with none) blank.
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 pub struct PatchRow {
     pub row: i32,
@@ -171,6 +210,8 @@ pub struct PatchRow {
     pub line: Vec<Run>,
     #[serde(default)]
     pub rule: bool,
+    #[serde(default)]
+    pub bits: Option<Bits>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -278,7 +319,15 @@ mod tests {
         let HostMsg::Patch { id, rows, status, wf } = serde_json::from_str(json).unwrap() else { panic!("not a patch") };
         assert_eq!((id, wf), (9, PageWaveform::A2));
         assert_eq!(status, Some(("left".into(), "right".into())));
-        assert_eq!(rows[1], PatchRow { row: 5, line: vec![], rule: false });
+        assert_eq!(rows[1], PatchRow { row: 5, line: vec![], rule: false, bits: None });
         assert!(rows[2].rule);
+        let json = r#"{"t":"patch","id":9,"rows":[{"row":4,"bits":{"x":3,"w":16,"data":"/wA="}}]}"#;
+        let HostMsg::Patch { rows, .. } = serde_json::from_str(json).unwrap() else { panic!() };
+        assert_eq!(rows[0].bits, Some(Bits { x: 3, w: 16, data: "/wA=".into() }));
+        let json = r#"{"t":"page","id":1,"blocks":[{"k":"bits","row":2,"x":0,"w":8,"data":"gA=="}]}"#;
+        let HostMsg::Page { blocks, .. } = serde_json::from_str(json).unwrap() else { panic!() };
+        assert_eq!(blocks[0], Block::Bits { row: 2, bits: Bits { x: 0, w: 8, data: "gA==".into() } });
+        assert_eq!(base64("/wA="), vec![0xff, 0x00]);
+        assert_eq!(base64("aGVsbG8="), b"hello");
     }
 }

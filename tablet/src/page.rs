@@ -2,7 +2,7 @@
 
 use crate::device::{SCREEN_H, SCREEN_W};
 use crate::fb::{Rect, Surface, BLACK, WHITE};
-use crate::proto::{Block, PatchRow, Run, SoftKey};
+use crate::proto::{base64, Bits, Block, PatchRow, Run, SoftKey};
 use crate::text::{Style, TextRenderer};
 
 /// Where things go on the screen for a given cell size.
@@ -98,6 +98,24 @@ fn draw_rule<S: Surface>(s: &mut S, g: &Grid, row: i32) {
     }
 }
 
+/// One row of a picture: black where a bit is set, nothing elsewhere.
+fn draw_bits<S: Surface>(s: &mut S, g: &Grid, row: i32, bits: &Bits) {
+    if !(0..g.rows).contains(&row) || bits.w <= 0 {
+        return;
+    }
+    let data = base64(&bits.data);
+    let stride = (bits.w as usize + 7) / 8;
+    let (left, top) = (g.margin_x + bits.x.max(0), g.content_top + row * g.cell_h);
+    let w = bits.w.min(g.margin_x + g.cols * g.cell_w - left);
+    for (y, line) in data.chunks(stride).take(g.cell_h as usize).enumerate() {
+        for x in 0..w {
+            if line.get(x as usize / 8).is_some_and(|b| b & (0x80 >> (x % 8)) != 0) {
+                s.set(left + x, top + y as i32, BLACK);
+            }
+        }
+    }
+}
+
 pub fn draw_blocks<S: Surface>(s: &mut S, t: &mut TextRenderer, blocks: &[Block], antialias: bool) {
     let g = Grid::for_renderer(t);
     s.fill(g.content_rect(), WHITE);
@@ -114,6 +132,7 @@ fn draw_blocks_over<S: Surface>(s: &mut S, t: &mut TextRenderer, g: &Grid, block
                 }
             }
             Block::Rule { row } => draw_rule(s, &g, *row),
+            Block::Bits { row, bits } => draw_bits(s, &g, *row, bits),
         }
     }
 }
@@ -182,6 +201,8 @@ pub fn draw_patch<S: Surface>(s: &mut S, t: &mut TextRenderer, rows: &[PatchRow]
         s.fill(Rect::new(0, y, SCREEN_W, g.cell_h), WHITE);
         if pr.rule {
             draw_rule(s, &g, pr.row);
+        } else if let Some(bits) = &pr.bits {
+            draw_bits(s, &g, pr.row, bits);
         } else {
             draw_line(s, t, &g, 0, pr.row, &pr.line, antialias);
         }
@@ -203,8 +224,8 @@ mod tests {
         let mut s = MemSurface::new();
         let run = |text: &str| Run { s: text.into(), b: false, inv: false, u: false, p: false };
         let rows = [
-            PatchRow { row: 2, line: vec![run("hello")], rule: false },
-            PatchRow { row: 3, line: vec![], rule: true },
+            PatchRow { row: 2, line: vec![run("hello")], rule: false, bits: None },
+            PatchRow { row: 3, line: vec![], rule: true, bits: None },
         ];
         let rect = draw_patch(&mut s, &mut t, &rows, false).unwrap();
         assert_eq!(rect, Rect::new(0, g.content_top + 2 * g.cell_h, SCREEN_W, 2 * g.cell_h));
@@ -215,7 +236,21 @@ mod tests {
                 }
             }
         }
-        assert_eq!(draw_patch(&mut s, &mut t, &[PatchRow { row: 999, line: vec![], rule: false }], false), None);
+        assert_eq!(draw_patch(&mut s, &mut t, &[PatchRow { row: 999, line: vec![], rule: false, bits: None }], false), None);
+    }
+
+    #[test]
+    fn picture_strips_draw_set_bits_inside_their_row() {
+        let mut t = TextRenderer::new(28);
+        let g = Grid::for_renderer(&t);
+        let mut s = MemSurface::new();
+        // Two lines of 10 pixels: 1000000001, then 0100000000; x offset 5.
+        let bits = Bits { x: 5, w: 10, data: "gEBAAA==".into() };
+        draw_patch(&mut s, &mut t, &[PatchRow { row: 1, line: vec![], rule: false, bits: Some(bits) }], false).unwrap();
+        let (left, top) = (g.margin_x + 5, g.content_top + g.cell_h);
+        let ink: Vec<(i32, i32)> =
+            (0..SCREEN_H).flat_map(|y| (0..SCREEN_W).map(move |x| (x, y))).filter(|&(x, y)| s.get(x, y) != WHITE).collect();
+        assert_eq!(ink, vec![(left, top), (left + 9, top), (left + 1, top + 1)]);
     }
 
     #[test]

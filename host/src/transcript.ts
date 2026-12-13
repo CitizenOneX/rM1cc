@@ -5,6 +5,7 @@
 
 import { Measure } from "./glyphs.ts";
 import type { Coverage } from "./glyphs.ts";
+import type { Bitmap } from "./image.ts";
 import { markdownRows, transcriptRows } from "./layout.ts";
 import type { Item, Row } from "./layout.ts";
 
@@ -87,6 +88,12 @@ export class Transcript {
     this.#entries.push({ item: { role: "user", markdown: text }, done: true });
   }
 
+  /** A drawing sent with the prompt just added; `alt` stands for it where pictures cannot be shown. */
+  addPicture(bitmap: Bitmap, alt = "drawing"): void {
+    this.#finishOpen();
+    this.#entries.push({ item: { role: "picture", markdown: alt, bitmap }, done: true });
+  }
+
   /** A one-line note such as a tool call, shown between pieces of the reply. */
   addNote(text: string): void {
     this.#finishOpen();
@@ -126,11 +133,11 @@ export class Transcript {
         e.rows =
           e.item.role === "assistant"
             ? markdownRows(tidy(e.done ? e.item.markdown : closeDangling(e.item.markdown)), this.#width, this.#measure)
-            : transcriptRows([{ ...e.item, markdown: tidy(e.item.markdown) }], this.#width, this.#measure);
+            : transcriptRows([{ ...e.item, markdown: tidy(e.item.markdown) } as Item], this.#width, this.#measure);
       }
       if (e.rows.length === 0) continue;
       // Consecutive notes stack tightly; everything else gets a blank row.
-      const tight = prev?.item.role === "note" && e.item.role === "note";
+      const tight = (prev?.item.role === "note" && e.item.role === "note") || e.item.role === "picture";
       if (out.length > 0 && !tight) out.push({ line: [] });
       out.push(...e.rows);
       prev = e;

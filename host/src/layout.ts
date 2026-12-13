@@ -8,6 +8,8 @@
 import { Measure, cells, clusters } from "./glyphs.ts";
 import { marked } from "marked";
 import type { Token, Tokens } from "marked";
+import { strips } from "./image.ts";
+import type { Bitmap, Strip } from "./image.ts";
 import type { Block, Line, Run } from "./proto.ts";
 
 type Style = { b?: boolean; inv?: boolean; u?: boolean; p?: boolean };
@@ -149,8 +151,46 @@ function wrap(atoms: Atom[], width: number, first: Run[], rest: Run[], m: Measur
   return lines;
 }
 
-/** A laid-out row: a line of runs, or a full-width rule. */
-export type Row = { line: Line } | { rule: true };
+/** A laid-out row: a line of runs, a full-width rule, or one row of a picture. */
+export type Row = { line: Line } | { rule: true } | { strip: Strip };
+
+/** How pictures get on the page: the height of a row in pixels, and a way to load an image named in Markdown. */
+export type Pictures = { rowH: number; load(src: string, maxW: number): Bitmap | null };
+let pictures: Pictures | null = null;
+/** Without this (no tablet yet, or tests) an image is shown as its description. */
+export function setPictures(p: Pictures | null): void {
+  pictures = p;
+}
+
+/**
+ * Wrap inline tokens; an image the tablet can show stands on rows of its
+ * own between the text around it.
+ */
+function inlineRows(tokens: Token[], style: Style, width: number, indent: Run[], m: Measure): Row[] {
+  const rows: Row[] = [];
+  let pending: Token[] = [];
+  const flush = () => {
+    const atoms = inlineAtoms(pending, style);
+    pending = [];
+    while (atoms[0]?.s === "\n" || atoms[0]?.s === " ") atoms.shift();
+    while (atoms.at(-1)?.s === "\n") atoms.pop();
+    if (atoms.length > 0) for (const line of wrap(atoms, width, indent, indent, m)) rows.push({ line });
+  };
+  for (const tok of tokens) {
+    if (tok.type === "image" && pictures) {
+      const x = indent.reduce((n, r) => n + cells(r.s), 0) * m.cellW;
+      const bm = pictures.load((tok as Tokens.Image).href, width - x);
+      if (bm) {
+        flush();
+        rows.push(...strips(bm, pictures.rowH, x).map((strip) => ({ strip })));
+        continue;
+      }
+    }
+    pending.push(tok);
+  }
+  flush();
+  return rows;
+}
 
 const text = (s: string, style: Style = {}): Run => ({ s, ...style });
 
@@ -222,12 +262,12 @@ function blockRows(tokens: Token[], width: number, indent: Run[], m: Measure): R
       }
       case "paragraph":
         gap();
-        for (const line of wrap(inlineAtoms((tok as Tokens.Paragraph).tokens, prose), edge, indent, indent, m)) rows.push({ line });
+        rows.push(...inlineRows((tok as Tokens.Paragraph).tokens, prose, edge, indent, m));
         break;
       case "text": {
         // Loose text inside a list item.
         const t = tok as Tokens.Text;
-        for (const line of wrap(inlineAtoms(t.tokens ?? [t], prose), edge, indent, indent, m)) rows.push({ line });
+        rows.push(...inlineRows(t.tokens ?? [t], prose, edge, indent, m));
         break;
       }
       case "code":
@@ -285,7 +325,10 @@ export function markdownRows(markdown: string, width: number, m: Measure = Measu
 }
 
 /** One transcript entry. */
-export type Item = { role: "user" | "assistant" | "note"; markdown: string };
+export type Item =
+  | { role: "user" | "assistant" | "note"; markdown: string }
+  /** A picture the user drew; `markdown` describes it where it cannot be shown. */
+  | { role: "picture"; markdown: string; bitmap: Bitmap };
 
 export function transcriptRows(items: Item[], width: number, m: Measure = Measure.cells()): Row[] {
   const rows: Row[] = [];
@@ -299,6 +342,10 @@ export function transcriptRows(items: Item[], width: number, m: Measure = Measur
         .split(/\n+/)
         .flatMap((l, i) => [...(i > 0 ? [{ s: "\n", style }] : []), ...atomsOf(l, style)]);
       for (const line of wrap(atoms, width * m.cellW, first, [text("  ")], m)) rows.push({ line });
+    } else if (item.role === "picture") {
+      // Under the prompt it was sent with, in line with its text.
+      if (pictures) rows.push(...strips(item.bitmap, pictures.rowH, 2 * m.cellW).map((strip) => ({ strip })));
+      else rows.push({ line: [text(`  [${item.markdown}]`)] });
     } else if (item.role === "note") {
       // Notes (tool calls and the like) are one line, cut to fit.
       const chars = clusters(plain(item.markdown.replaceAll("\n", " ")));
@@ -311,12 +358,24 @@ export function transcriptRows(items: Item[], width: number, m: Measure = Measur
   return rows;
 }
 
-/** Split rows into pages of `height` rows, dropping blank rows at page tops. */
+/**
+ * Split rows into pages of `height` rows, dropping blank rows at page tops.
+ * A picture that fits on one page is never split across two: the page
+ * before it ends early instead.
+ */
 export function paginate(rows: Row[], height: number): Row[][] {
   const pages: Row[][] = [];
   let page: Row[] = [];
-  for (const row of rows) {
+  for (const [i, row] of rows.entries()) {
     if (page.length === 0 && "line" in row && row.line.length === 0) continue;
+    if ("strip" in row && page.length > 0 && !("strip" in rows[i - 1]!)) {
+      let n = 1;
+      while (i + n < rows.length && "strip" in rows[i + n]!) n++;
+      if (n <= height && page.length + n > height) {
+        pages.push(page);
+        page = [];
+      }
+    }
     page.push(row);
     if (page.length === height) {
       pages.push(page);
@@ -332,8 +391,8 @@ export function pageBlocks(rows: Row[]): Block[] {
   const blocks: Block[] = [];
   let run: { row: number; lines: Line[] } | null = null;
   rows.forEach((row, i) => {
-    if ("rule" in row) {
-      blocks.push({ k: "rule", row: i });
+    if ("rule" in row || "strip" in row) {
+      blocks.push("rule" in row ? { k: "rule", row: i } : { k: "bits", row: i, ...row.strip });
       run = null;
       return;
     }

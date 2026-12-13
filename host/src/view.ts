@@ -152,6 +152,7 @@ export class View {
       if (JSON.stringify(a) === JSON.stringify(b)) continue;
       if (!a) patch.push({ row: i });
       else if ("rule" in a) patch.push({ row: i, rule: true });
+      else if ("strip" in a) patch.push({ row: i, bits: a.strip });
       else patch.push({ row: i, line: a.line });
     }
     const statusChanged = statusKey !== this.#shown.status;

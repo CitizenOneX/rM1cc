@@ -1,9 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { markdownRows, pageBlocks, paginate, transcriptRows } from "./layout.ts";
+import { markdownRows, pageBlocks, paginate, setPictures, transcriptRows } from "./layout.ts";
 import type { Row } from "./layout.ts";
 
-const flat = (rows: Row[]) => rows.map((r) => ("rule" in r ? "<rule>" : r.line.map((x) => x.s).join("")));
+const flat = (rows: Row[]) => rows.map((r) => ("rule" in r ? "<rule>" : "strip" in r ? "<picture>" : r.line.map((x) => x.s).join("")));
 const width = (rows: Row[]) => Math.max(...flat(rows).map((s) => [...s].length));
 
 test("markdown markers never reach the page", () => {
@@ -80,4 +80,28 @@ test("prose wraps by the width of its letters; code and list markers stay on the
 test("a prompt with several lines keeps them", () => {
   const rows = transcriptRows([{ role: "user", markdown: "one\n\ntwo three" }], 20);
   assert.deepEqual(rows.map((r) => ("line" in r ? r.line.map((x) => x.s).join("") : "")), ["❯ one", "  two three"]);
+});
+
+test("a Markdown image becomes picture rows, kept whole on one page", () => {
+  const seen: string[] = [];
+  setPictures({
+    rowH: 10,
+    load: (src, maxW) => (seen.push(`${src}@${maxW}`), src === "plot.png" ? { w: 16, h: 25, px: new Uint8Array(16 * 25).fill(1) } : null),
+  });
+  try {
+    const rows = markdownRows("Here it is:\n\n![a plot](plot.png) and ![gone](missing.png)\n\n- item ![in list](plot.png)", 20);
+    assert.deepEqual(flat(rows), ["Here it is:", "", "<picture>", "<picture>", "<picture>", "and [image: gone]", "", "• item", "<picture>", "<picture>", "<picture>"]);
+    assert.deepEqual(seen, ["plot.png@20", "missing.png@20", "plot.png@18"]);
+    const strip = rows.find((r) => "strip" in r) as { strip: { x: number; w: number; data: string } };
+    assert.equal(Buffer.from(strip.strip.data, "base64").length, 2 * 10);
+    assert.equal((rows.at(-1) as typeof strip).strip.x, 2);
+    // Four rows a page: the picture will not fit after two rows of text, so the page ends early.
+    const pages = paginate(rows, 4).map(flat);
+    assert.deepEqual(pages[0], ["Here it is:", ""]);
+    assert.deepEqual(pages[1], ["<picture>", "<picture>", "<picture>", "and [image: gone]"]);
+    assert.deepEqual(pageBlocks(rows.slice(2, 4)).map((b) => `${b.k}:${b.row}`), ["bits:0", "bits:1"]);
+  } finally {
+    setPictures(null);
+  }
+  assert.deepEqual(flat(markdownRows("![a plot](plot.png)", 20)), ["[image: a plot]"]);
 });

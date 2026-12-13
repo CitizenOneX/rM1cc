@@ -154,17 +154,29 @@ function textOf(message: unknown): string {
     .join("\n\n");
 }
 
+/** PNG pictures attached to a stored message (drawings sent from the tablet, pasted screenshots). */
+function imagesOf(message: unknown): Buffer[] {
+  const content = (message as { content?: unknown } | null)?.content;
+  if (!Array.isArray(content)) return [];
+  return content
+    .filter((b) => b?.type === "image" && b.source?.type === "base64" && b.source.media_type === "image/png" && typeof b.source.data === "string")
+    .map((b) => Buffer.from(b.source.data as string, "base64"));
+}
+
+export type Past = { role: "user" | "assistant"; text: string; images: Buffer[] };
+
 /** The last few exchanges of a session, oldest first, for showing where it left off. */
-export async function history(sessionId: string, dir: string, last = 30): Promise<{ role: "user" | "assistant"; text: string }[]> {
-  const out: { role: "user" | "assistant"; text: string }[] = [];
+export async function history(sessionId: string, dir: string, last = 30): Promise<Past[]> {
+  const out: Past[] = [];
   for (const m of await getSessionMessages(sessionId, { dir })) {
     if (m.type === "system" || m.parent_tool_use_id) continue;
     const text = textOf(m.message).trim();
+    const images = m.type === "user" ? imagesOf(m.message) : [];
     // Reminders and command wrappers the harness adds are not conversation.
-    if (text === "" || (m.type === "user" && text.startsWith("<"))) continue;
+    if ((text === "" && images.length === 0) || (m.type === "user" && text.startsWith("<"))) continue;
     const prev = out.at(-1);
     if (prev && prev.role === m.type && m.type === "assistant") prev.text += `\n\n${text}`;
-    else out.push({ role: m.type, text });
+    else out.push({ role: m.type, text, images });
   }
   return out.slice(-last);
 }

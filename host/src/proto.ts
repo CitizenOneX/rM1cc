@@ -14,7 +14,16 @@ export type Line = Run[];
 
 export type Block =
   | { k: "text"; col: number; row: number; lines: Line[] }
-  | { k: "rule"; row: number };
+  | { k: "rule"; row: number }
+  /** One row of a picture: see `Bits`. */
+  | ({ k: "bits"; row: number } & Bits);
+
+/**
+ * A strip of a picture, one row tall and `w` pixels wide, starting `x`
+ * pixels from the left edge of the grid. `data` is base64 of cell_h lines
+ * of ceil(w / 8) bytes, most significant bit first; a set bit is black.
+ */
+export type Bits = { x: number; w: number; data: string };
 
 export type PageWaveform = "du" | "a2" | "gc16";
 
@@ -56,8 +65,8 @@ export type InkArea = { row: number; h: number; mode: "graffiti" | "draw" };
  */
 export type SoftKey = { id: string; label: string; col: number; row: number; w: number; h: number; left?: boolean; sub?: string };
 
-/** New contents for one row: runs, a rule, or (with neither) blank. */
-export type PatchRow = { row: number; line?: Line; rule?: boolean };
+/** New contents for one row: runs, a rule, a strip of a picture, or (with none) blank. */
+export type PatchRow = { row: number; line?: Line; rule?: boolean; bits?: Bits };
 
 export type TabletMsg =
   | {

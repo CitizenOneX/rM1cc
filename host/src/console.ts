@@ -26,6 +26,7 @@ import * as readline from "node:readline";
 import { writeFileSync } from "node:fs";
 import { existsSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
+import { homedir } from "node:os";
 import type { PermissionMode, PermissionResult } from "@anthropic-ai/claude-agent-sdk";
 import { ApiKeyCredentialError, Session } from "./session.ts";
 import type { PermissionRequest } from "./session.ts";
@@ -33,6 +34,8 @@ import { Panel, SOFT_ROWS } from "./panel.ts";
 import type { Choice, Prompt } from "./panel.ts";
 import { Coverage, Measure } from "./glyphs.ts";
 import { history, rememberOwn, sessionFile, sessionStamp, starts, tilde } from "./sessions.ts";
+import { loadImage, pngBitmap } from "./image.ts";
+import { setPictures } from "./layout.ts";
 import { strokesToPng } from "./png.ts";
 import { Tablet } from "./tablet.ts";
 import { Transcript } from "./transcript.ts";
@@ -281,6 +284,8 @@ function startTablet(): void {
       if (m.glyphs) transcript.setCoverage(new Coverage(m.glyphs));
       transcript.setMeasure(process.env.RM1CC_MONO ? Measure.cells() : new Measure(m.cell_w, m.prose, m.prose_bold));
       transcript.setWidth(m.cols);
+      cell = { w: m.cell_w, h: m.cell_h, cols: m.cols };
+      setPictures({ rowH: m.cell_h, load: (src, maxW) => loadImage(imagePath(src), maxW, PICTURE_ROWS * m.cell_h) });
       view?.invalidate();
     } else if (m.t === "status") {
       // Shown only when it matters: the bar is short.
@@ -342,12 +347,40 @@ rl.on("SIGINT", () => {
 if (!headless) rl.on("close", () => (live ? session.close() : process.exit(0)));
 
 let resume: string | undefined;
+
+/** The tallest a picture from Claude is shown, and a drawing of the user's, in rows. */
+const PICTURE_ROWS = 16;
+const DRAWING_ROWS = 6;
+/** The tablet's text cell and grid width, once it has said hello. */
+let cell: { w: number; h: number; cols: number } | null = null;
+
+/** Where an image named in a reply is on this computer ("" for one on the web). */
+function imagePath(src: string): string {
+  if (/^https?:/i.test(src)) return "";
+  let path = src.replace(/^file:\/\//, "");
+  try {
+    path = decodeURIComponent(path);
+  } catch {
+    // Not percent-encoded after all.
+  }
+  return path.startsWith("~/") ? join(homedir(), path.slice(2)) : resolve(cwd, path);
+}
+
+/** A prompt in the transcript, with any drawings sent with it shown beneath. */
+function addUser(text: string, drawings: Buffer[]): void {
+  const c = cell;
+  const shown = c ? drawings.map((png) => pngBitmap(png, (c.cols - 2) * c.w, DRAWING_ROWS * c.h, true)) : [];
+  const missing = drawings.length - shown.filter(Boolean).length;
+  transcript.addUser(missing > 0 ? `${text}${text ? " " : ""}[drawing]` : text);
+  for (const bm of shown) if (bm) transcript.addPicture(bm);
+}
+
 /** Put the end of a stored conversation on the page. */
 async function showHistory(id: string, dir: string): Promise<void> {
   const messages = await history(id, dir).catch(() => []);
   transcript.clear();
   for (const m of messages) {
-    if (m.role === "user") transcript.addUser(m.text);
+    if (m.role === "user") addUser(m.text, m.images);
     else {
       transcript.appendAssistant(m.text);
       transcript.endAssistant();
@@ -518,7 +551,7 @@ function handleLine(text: string, images: Buffer[] = []): void {
   if (text.startsWith("/")) return say(`[unknown command ${text.split(" ")[0]}; commands: /mode /stop /tablet /quit]`);
   outstanding++;
   busy = true;
-  transcript.addUser(images.length > 0 ? `${text}${text ? " " : ""}[drawing]` : text);
+  addUser(text, images);
   tabletStatus = "working…";
   view?.showLatest();
   session.send(text, images);

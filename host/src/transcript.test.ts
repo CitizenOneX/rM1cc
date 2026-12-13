@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { Transcript, closeDangling } from "./transcript.ts";
 import type { Row } from "./layout.ts";
 
-const flat = (rows: Row[]) => rows.map((r) => ("rule" in r ? "<rule>" : r.line.map((x) => x.s).join("")));
+const flat = (rows: Row[]) => rows.map((r) => ("rule" in r ? "<rule>" : "strip" in r ? "<picture>" : r.line.map((x) => x.s).join("")));
 
 test("dangling markers are closed or hidden", () => {
   assert.equal(closeDangling("some **bold te"), "some **bold te**");
