@@ -11,6 +11,7 @@ use rm1cc::page::{self, Grid};
 use rm1cc::proto::{self, Block, HostMsg, InkArea, InkMode, InkOp, PageWaveform, PatchRow, SoftKey, TabletMsg};
 use rm1cc::text::{TextRenderer, DEFAULT_CELL_W};
 use std::fs::File;
+use std::collections::BTreeSet;
 use std::io::{self, Read};
 use std::os::fd::AsRawFd;
 use std::sync::mpsc;
@@ -343,6 +344,7 @@ fn send_hello(text: &TextRenderer) {
         glyphs: &text.coverage(),
         prose: &text.prose_advances(),
         prose_bold: rm1cc::text::PROSE_BOLD_EXTRA,
+        grey: 4,
     });
 }
 
@@ -397,6 +399,10 @@ fn run(cell_w: i32) -> io::Result<&'static str> {
     // The drawing (draw mode), in screen pixels. Kept until cleared, even
     // while the panel shows something else.
     let mut drawing: Vec<Vec<(i32, i32)>> = Vec::new();
+    // Grid rows that show a picture in greys. A2 and DU can neither show
+    // greys nor clear them, so any refresh that touches one of these rows
+    // uses the 16-level waveform instead.
+    let mut grey_rows: BTreeSet<i32> = BTreeSet::new();
 
     for event in rx {
         match event {
@@ -424,6 +430,17 @@ fn run(cell_w: i32) -> io::Result<&'static str> {
                 let start = Instant::now();
                 page::draw_status(&mut fb, &mut text, &status_left, &status_right, antialias);
                 page::draw_blocks(&mut fb, &mut text, &blocks, antialias);
+                // Greys leaving the screen need the 16-level refresh as much as greys arriving.
+                let had_grey = !grey_rows.is_empty();
+                let top_row = panel.as_ref().map_or(i32::MAX, |p| p.top_row);
+                grey_rows = blocks
+                    .iter()
+                    .filter_map(|b| match b {
+                        Block::Bits { row, bits } if bits.is_grey() && *row < top_row => Some(*row),
+                        _ => None,
+                    })
+                    .collect();
+                let full = full || had_grey || !grey_rows.is_empty();
                 if let Some(p) = &panel {
                     fb.fill(page::panel_rect(&Grid::for_renderer(&text), p.top_row), WHITE);
                     paint_panel(&mut fb, &mut text, p, &drawing, &recogniser);
@@ -460,6 +477,19 @@ fn run(cell_w: i32) -> io::Result<&'static str> {
                     PageWaveform::A2 => Waveform::A2,
                     PageWaveform::Gc16 => Waveform::Gc16,
                 };
+                // The refreshed area runs from the first changed row to the
+                // last: with a grey row anywhere in it, before or after, greys it is.
+                let span = rows.iter().map(|r| r.row).min().zip(rows.iter().map(|r| r.row).max());
+                let was_grey = span.is_some_and(|(a, b)| grey_rows.range(a..=b).next().is_some());
+                for r in &rows {
+                    if r.bits.as_ref().is_some_and(|b| b.is_grey()) {
+                        grey_rows.insert(r.row);
+                    } else {
+                        grey_rows.remove(&r.row);
+                    }
+                }
+                let is_grey = span.is_some_and(|(a, b)| grey_rows.range(a..=b).next().is_some());
+                let waveform = if was_grey || is_grey { Waveform::Gc16 } else { waveform };
                 let start = Instant::now();
                 let mut markers = Vec::new();
                 // Partial mode: only the pixels that changed are driven, so
@@ -490,7 +520,15 @@ fn run(cell_w: i32) -> io::Result<&'static str> {
                 pressed = None;
                 stroke = None;
                 panel = (top_row < g.rows).then_some(new);
-                let _ = fb.update(rect, Waveform::A2, UpdateMode::Full);
+                // A panel drawn over a grey picture: A2 would leave it showing through.
+                let first = old_top.min(top_row);
+                let over_grey = if card || had_card { !grey_rows.is_empty() } else { grey_rows.range(first..).next().is_some() };
+                if card || had_card {
+                    grey_rows.clear();
+                } else {
+                    grey_rows.retain(|&r| r < first);
+                }
+                let _ = fb.update(rect, if over_grey { Waveform::Gc16 } else { Waveform::A2 }, UpdateMode::Full);
             }
             Event::Host(HostMsg::PanelRows { rows }) => {
                 if let Some(p) = &mut panel {

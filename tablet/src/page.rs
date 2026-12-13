@@ -1,7 +1,7 @@
 //! Page geometry and drawing: a status bar on top, then a grid of text cells.
 
 use crate::device::{SCREEN_H, SCREEN_W};
-use crate::fb::{Rect, Surface, BLACK, WHITE};
+use crate::fb::{grey16, Rect, Surface, BLACK, WHITE};
 use crate::graffiti::Recogniser;
 use std::sync::OnceLock;
 use crate::proto::{base64, Bits, Block, PatchRow, Run, SoftKey};
@@ -100,15 +100,28 @@ fn draw_rule<S: Surface>(s: &mut S, g: &Grid, row: i32) {
     }
 }
 
-/// One row of a picture: black where a bit is set, nothing elsewhere.
+/// One row of a picture: black where a bit is set (nothing elsewhere), or sixteen greys.
 fn draw_bits<S: Surface>(s: &mut S, g: &Grid, row: i32, bits: &Bits) {
     if !(0..g.rows).contains(&row) || bits.w <= 0 {
         return;
     }
     let data = base64(&bits.data);
-    let stride = (bits.w as usize + 7) / 8;
     let (left, top) = (g.margin_x + bits.x.max(0), g.content_top + row * g.cell_h);
     let w = bits.w.min(g.margin_x + g.cols * g.cell_w - left);
+    if bits.is_grey() {
+        let stride = (bits.w as usize + 1) / 2;
+        for (y, line) in data.chunks(stride).take(g.cell_h as usize).enumerate() {
+            for x in 0..w {
+                let Some(b) = line.get(x as usize / 2) else { break };
+                let level = if x % 2 == 0 { b >> 4 } else { b & 15 };
+                if level < 15 {
+                    s.set(left + x, top + y as i32, grey16(level));
+                }
+            }
+        }
+        return;
+    }
+    let stride = (bits.w as usize + 7) / 8;
     for (y, line) in data.chunks(stride).take(g.cell_h as usize).enumerate() {
         for x in 0..w {
             if line.get(x as usize / 8).is_some_and(|b| b & (0x80 >> (x % 8)) != 0) {
@@ -305,12 +318,24 @@ mod tests {
         let g = Grid::for_renderer(&t);
         let mut s = MemSurface::new();
         // Two lines of 10 pixels: 1000000001, then 0100000000; x offset 5.
-        let bits = Bits { x: 5, w: 10, data: "gEBAAA==".into() };
+        let bits = Bits { x: 5, w: 10, data: "gEBAAA==".into(), depth: 1 };
         draw_patch(&mut s, &mut t, &[PatchRow { row: 1, line: vec![], rule: false, bits: Some(bits) }], false).unwrap();
         let (left, top) = (g.margin_x + 5, g.content_top + g.cell_h);
         let ink: Vec<(i32, i32)> =
             (0..SCREEN_H).flat_map(|y| (0..SCREEN_W).map(move |x| (x, y))).filter(|&(x, y)| s.get(x, y) != WHITE).collect();
         assert_eq!(ink, vec![(left, top), (left + 9, top), (left + 1, top + 1)]);
+    }
+
+    #[test]
+    fn grey_strips_draw_their_levels() {
+        let mut t = TextRenderer::new(28);
+        let g = Grid::for_renderer(&t);
+        let mut s = MemSurface::new();
+        // One line of three pixels: black, mid grey (level 8), white.
+        let bits = Bits { x: 0, w: 3, data: "CPA=".into(), depth: 4 };
+        draw_patch(&mut s, &mut t, &[PatchRow { row: 0, line: vec![], rule: false, bits: Some(bits) }], false).unwrap();
+        let (left, top) = (g.margin_x, g.content_top);
+        assert_eq!([s.get(left, top), s.get(left + 1, top), s.get(left + 2, top)], [grey16(0), grey16(8), WHITE]);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { decodePng, dither, fit, pngBitmap, strips } from "./image.ts";
+import { decodePng, dither, dither16, fit, hasTones, pngBitmap, strips } from "./image.ts";
 import { encodeGreyPng, strokesToPng } from "./png.ts";
 
 test("a PNG round-trips, dithers by tone, and is cut into row strips", () => {
@@ -30,4 +30,20 @@ test("strokes become a bitmap that keeps thin lines when shrunk", () => {
   const rowsWithInk = new Set([...bm.px].map((v, i) => (v ? Math.floor(i / bm.w) : -1)).filter((r) => r >= 0));
   assert.ok(rowsWithInk.size > bm.h / 2); // the vertical stroke is still there
   assert.equal(pngBitmap(Buffer.from("not a png at all"), 10, 10), null);
+});
+
+test("pictures with mid-tones go to sixteen greys, packed two pixels a byte", () => {
+  const [w, h] = [5, 4];
+  const ramp = { w, h, px: Uint8Array.from({ length: w * h }, (_, i) => [0, 68, 136, 204, 255][i % w]!) };
+  assert.equal(hasTones(ramp), true);
+  assert.equal(hasTones({ w, h, px: new Uint8Array(w * h).fill(255) }), false);
+  const bm = dither16(ramp);
+  assert.equal(bm.grey, true);
+  assert.deepEqual([...bm.px.slice(0, 5)], [0, 4, 8, 12, 15]); // exact levels need no diffusion
+  const [first, second] = strips(bm, 3, 7);
+  assert.deepEqual([first!.x, first!.w, first!.depth], [7, 5, 4]);
+  const bytes = Buffer.from(first!.data, "base64");
+  assert.deepEqual([...bytes.subarray(0, 3)], [0x04, 0x8c, 0xff]); // 0,4 | 8,12 | 15,(pad white)
+  // The second strip holds the last line and two lines of white padding.
+  assert.deepEqual([...Buffer.from(second!.data, "base64").subarray(3)], [0xff, 0xff, 0xff, 0xff, 0xff, 0xff]);
 });

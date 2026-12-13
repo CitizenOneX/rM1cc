@@ -89,13 +89,18 @@ the file) there to forget it.
 
 ### Pictures
 
-Claude is told to show an image by saving it and naming the file in its
-reply (`![what it shows](path)`). The Mac turns it into pure black and white
-(shades become dot patterns), fits it to the page width and at most 16 rows
-high, and sends it as ordinary rows, so it pages like text. A picture is
-kept whole on one page where it fits. PNG, JPEG and anything else macOS
-`sips` reads will do; images on the web are not fetched and show as their
-description.
+Claude is told to show an image by naming it in its reply
+(`![what it shows](path or https address)`). The Mac fits it to the page
+width and at most 16 rows high and sends it as ordinary rows, so it pages
+like text; a picture is kept whole on one page where it fits. PNG, JPEG and
+anything else macOS `sips` reads will do, and an image on the web is
+downloaded.
+
+A picture with mid-tones (a photograph, a shaded or coloured diagram) is
+shown in the screen's sixteen greys. Any refresh that touches a grey
+picture uses the slower 16-level waveform, with a flash when the page
+turns. Black-on-white line work, and your own drawings, stay pure black
+and white and refresh as fast as text. `RM1CC_NO_GREY=1` turns greys off.
 
 ## Starting from the tablet
 

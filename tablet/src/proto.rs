@@ -48,13 +48,28 @@ pub enum Block {
 }
 
 /// A strip of a picture, one row tall and `w` pixels wide, starting `x`
-/// pixels from the left edge of the grid. `data` is base64 of cell_h lines
-/// of ceil(w / 8) bytes, most significant bit first; a set bit is black.
+/// pixels from the left edge of the grid. `data` is base64 of cell_h lines.
+/// At depth 1 a line is ceil(w / 8) bytes, most significant bit first, and
+/// a set bit is black. At depth 4 a line is ceil(w / 2) bytes, high nibble
+/// first, and a pixel is a grey level from 0 (black) to 15 (white).
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 pub struct Bits {
     pub x: i32,
     pub w: i32,
     pub data: String,
+    #[serde(default = "one")]
+    pub depth: u8,
+}
+
+fn one() -> u8 {
+    1
+}
+
+impl Bits {
+    /// Grey levels need the slow 16-level refresh; black and white does not.
+    pub fn is_grey(&self) -> bool {
+        self.depth == 4
+    }
 }
 
 /// Decode standard base64; padding and anything that is not base64 is skipped.
@@ -238,6 +253,8 @@ pub enum TabletMsg<'a> {
         prose: &'a [u32],
         /// Pixels a bold prose character is wider by.
         prose_bold: i32,
+        /// Bits per pixel of the deepest picture strips understood (4: sixteen greys).
+        grey: u8,
     },
     /// Sent at start and every minute.
     Status { battery: u8, charging: bool },
@@ -327,10 +344,13 @@ mod tests {
         assert!(rows[2].rule);
         let json = r#"{"t":"patch","id":9,"rows":[{"row":4,"bits":{"x":3,"w":16,"data":"/wA="}}]}"#;
         let HostMsg::Patch { rows, .. } = serde_json::from_str(json).unwrap() else { panic!() };
-        assert_eq!(rows[0].bits, Some(Bits { x: 3, w: 16, data: "/wA=".into() }));
+        assert_eq!(rows[0].bits, Some(Bits { x: 3, w: 16, data: "/wA=".into(), depth: 1 }));
         let json = r#"{"t":"page","id":1,"blocks":[{"k":"bits","row":2,"x":0,"w":8,"data":"gA=="}]}"#;
         let HostMsg::Page { blocks, .. } = serde_json::from_str(json).unwrap() else { panic!() };
-        assert_eq!(blocks[0], Block::Bits { row: 2, bits: Bits { x: 0, w: 8, data: "gA==".into() } });
+        assert_eq!(blocks[0], Block::Bits { row: 2, bits: Bits { x: 0, w: 8, data: "gA==".into(), depth: 1 } });
+        let json = r#"{"t":"patch","id":9,"rows":[{"row":4,"bits":{"x":0,"w":2,"data":"8A==","depth":4}}]}"#;
+        let HostMsg::Patch { rows, .. } = serde_json::from_str(json).unwrap() else { panic!() };
+        assert!(rows[0].bits.as_ref().unwrap().is_grey());
         assert_eq!(base64("/wA="), vec![0xff, 0x00]);
         assert_eq!(base64("aGVsbG8="), b"hello");
     }
