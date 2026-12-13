@@ -332,6 +332,8 @@ let named = false;
 let sessionId = "";
 /** Slash commands the session itself understands (skills, /compact and so on). */
 let slashCommands = new Set<string>();
+/** Commands Claude Code answers without listing them: other names for listed ones. */
+const UNLISTED = new Set(["/cost"]);
 /** The session is being left for the list, not ended. */
 let toList = false;
 
@@ -819,7 +821,8 @@ function handleLine(text: string, images: Buffer[] = []): void {
   if (text === "/rename") return void renameFlow();
   if (text.startsWith("/rename ")) return void rename(text.slice(8));
   // Anything else with a slash goes to the session if it knows the command (a skill, /compact, ...).
-  if (text.startsWith("/") && !slashCommands.has(text.slice(1).split(/\s/)[0]!)) {
+  // Before the first turn the session has not said what it knows, so the command is let through.
+  if (text.startsWith("/") && slashCommands.size > 0 && !slashCommands.has(text.slice(1).split(/\s/)[0]!) && !UNLISTED.has(text.split(/\s/)[0]!)) {
     return note(`Unknown command ${text.split(/\s/)[0]}. rm1cc's own: /rename /sessions /mode /stop /quit`);
   }
   remember(text);
