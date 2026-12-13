@@ -73,12 +73,15 @@ export class View {
         this.#inFlight = false; // an ack lost with a dropped link will never come
         this.#shown = null;
         this.invalidate();
-      } else if (m.t === "key") {
+      } else if (m.t === "key" && !this.keysElsewhere) {
         if (m.key === "left") this.turn(-1);
         else if (m.key === "right") this.turn(+1);
       }
     });
   }
+
+  /** Set while Left and Right belong to something else (a list over the page). */
+  keysElsewhere = false;
 
   /** The transcript or status changed. */
   invalidate(): void {
