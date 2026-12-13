@@ -174,8 +174,12 @@ test("the writing panel: keys under the box, symbols replace the box", () => {
   const kbd = layoutWriter(48, 29, { mode: "keys", draft: { text: "", shift: 0 }, strokes: 0 });
   assert.equal(kbd.ink, undefined);
   assert.equal(kbd.keys.filter((k) => k.id.startsWith("q:")).map((k) => k.label).join(""), "QWERTYUIOPASDFGHJKLZXCVBNM");
+  // Digits, minus and plus fill a row above the letters.
+  const digits = kbd.keys.filter((k) => k.row === kbd.keys.find((q) => q.id === "q:q")!.row - 2);
+  assert.equal(digits.map((k) => k.label).join(""), "1234567890-+");
+  assert.equal(digits.reduce((n, k) => n + k.w, 0), 48);
   // Comma, full stop and slash follow M on the last row of letters.
-  assert.deepEqual(kbd.keys.filter((k) => k.id.startsWith("s:")).map((k) => [k.label, k.row === kbd.keys.find((q) => q.id === "q:m")!.row]), [[",", true], [".", true], ["/", true]]);
+  assert.deepEqual(kbd.keys.filter((k) => ",./".includes(k.label)).map((k) => [k.label, k.row === kbd.keys.find((q) => q.id === "q:m")!.row]), [[",", true], [".", true], ["/", true]]);
   for (const l of [abc, sym, draw, kbd]) {
     for (const k of l.keys) assert.ok(k.col >= 0 && k.col + k.w <= 48 && k.row >= l.top_row && k.row + k.h <= 29, k.id);
     // No two keys overlap, and each bottom row is filled edge to edge.

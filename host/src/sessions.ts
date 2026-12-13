@@ -148,10 +148,13 @@ export function folderList(pinned: string[], servers: string[], recent: string[]
  * Folders for a new session: the ones in FOLDERS_FILE, then those with a
  * Remote Control server running, then the folders of the recent sessions.
  */
+/** Sessions untouched for longer than this are not offered. */
+const MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+
 export async function starts(): Promise<{ sessions: Start[]; folders: Start[] }> {
   const all = await listSessions({ limit: 80 });
   const own = ownSessions();
-  const recent = all.filter((s) => s.cwd && existsSync(s.cwd) && !s.archived && !internal(s.cwd));
+  const recent = all.filter((s) => s.cwd && existsSync(s.cwd) && !s.archived && !internal(s.cwd) && Date.now() - s.lastModified < MAX_AGE_MS);
   const sessions: Start[] = recent.map((s) => ({
     label: s.summary.replace(/\s+/g, " ").trim().slice(0, 120),
     sub: `${place(s.cwd!)}  -  ${Date.now() - s.lastModified < 90_000 ? "just now" : `${ago(s.lastModified)} ago`}${own.has(s.sessionId) ? "" : "  -  read-only"}`,
