@@ -486,6 +486,8 @@ async function menu(): Promise<void> {
     title: "Display",
     layout: "stack",
     body: "",
+    // Only the two keys that change are drawn again, and the status bar.
+    onStay: (id) => void setMode(id.slice(5) as PermissionMode).then(() => panel?.select(`mode:${mode}`)),
     choices: [
       { id: "refresh", label: "Refresh the screen" },
       ...(live
@@ -496,7 +498,7 @@ async function menu(): Promise<void> {
             { id: "list", label: "Back to the session list" },
             { id: "", label: "Permission mode", heading: true },
             // One row, the mode in force shown selected. Choosing another leaves the menu open.
-            ...MODES.map((m, i) => ({ id: `mode:${m}`, label: modeName(m), beside: i > 0, on: m === mode })),
+            ...MODES.map((m, i) => ({ id: `mode:${m}`, label: modeName(m), beside: i > 0, on: m === mode, stay: true })),
           ]
         : []),
       { id: "", label: "", gap: true },
@@ -508,10 +510,6 @@ async function menu(): Promise<void> {
   else if (choice === "prompts") await earlierPrompts();
   else if (choice === "rename") await renameFlow();
   else if (choice === "list") await backToList();
-  else if (choice?.startsWith("mode:")) {
-    await setMode(choice.slice(5) as PermissionMode);
-    if (!panel.promptOpen && !panel.writing) await menu();
-  }
 }
 /** Prompts sent whose turns have not ended: one sent mid-turn runs as a turn of its own. */
 let outstanding = 0;

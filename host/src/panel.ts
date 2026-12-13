@@ -14,8 +14,9 @@ import type { Tablet } from "./tablet.ts";
 export type SoftKeyId = "esc" | "menu";
 /** `left`: a list entry, label at the left. `sub`: a smaller second line under it. `heading`: not a key, a line of text between keys (stack layout). */
 /** `heading`: text, not a key, with a blank row above. `gap`: one blank row and nothing else. */
+/** `stay`: tapping it does not close the prompt; `Prompt.onStay` is told, and `Panel.select` moves the selection. */
 /** `beside`: on the same row as the choice before it, the row shared by label length. `on`: drawn selected (inverted), as the one in a set that is in force. */
-export type Choice = { id: string; label: string; left?: boolean; sub?: string; heading?: boolean; gap?: boolean; beside?: boolean; on?: boolean };
+export type Choice = { id: string; label: string; left?: boolean; sub?: string; heading?: boolean; gap?: boolean; beside?: boolean; on?: boolean; stay?: boolean };
 export type Prompt = {
   title: string;
   body: string;
@@ -26,6 +27,8 @@ export type Prompt = {
   foot?: Choice[];
   /** A whole-screen list: from the top of the page down, with no rule or title above it (stack layout). */
   fill?: boolean;
+  /** A choice marked `stay` was tapped; the prompt is still open. */
+  onStay?: (id: string) => void;
 };
 export type PanelLayout = { top_row: number; blocks: Block[]; keys: SoftKey[]; ink?: InkArea; card?: boolean };
 
@@ -501,6 +504,24 @@ export class Panel {
     soft.resolve(id);
   }
 
+  /**
+   * In the open prompt, make `id` the selected one of the choices that
+   * stay. Only the keys that change are drawn again, not the panel.
+   */
+  select(id: string): void {
+    const open = this.#open;
+    if (!open || !open.spec.choices.some((c) => c.id === id && c.stay)) return;
+    const changed = new Set<string>();
+    for (const c of open.spec.choices) {
+      if (!c.stay || !!c.on === (c.id === id)) continue;
+      c.on = c.id === id;
+      changed.add(`p${open.seq}:${c.id}`);
+    }
+    if (changed.size === 0 || this.#rows === 0) return;
+    const keys = layoutPanel(this.#cols, this.#rows, "idle", open).keys.filter((k) => changed.has(k.id));
+    this.#tablet.send({ t: "panel_keys", keys });
+  }
+
   /** Close the open prompt, if any, without an answer. */
   dismiss(): boolean {
     if (!this.#open) return false;
@@ -523,7 +544,10 @@ export class Panel {
     // Not while a question is open above them: that is answered first.
     if (this.#soft && key.startsWith(`k${this.#soft.seq}:`)) return open ? undefined : this.#settleSoft(key.slice(`k${this.#soft.seq}:`.length));
     if (open) {
-      if (key.startsWith(`p${open.seq}:`)) this.#settle(key.slice(`p${open.seq}:`.length));
+      if (!key.startsWith(`p${open.seq}:`)) return;
+      const id = key.slice(`p${open.seq}:`.length);
+      if (open.spec.choices.some((c) => c.id === id && c.stay)) return open.spec.onStay?.(id);
+      this.#settle(id);
       return;
     }
     const w = this.#writer;

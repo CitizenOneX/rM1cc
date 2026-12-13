@@ -52,6 +52,8 @@ export type HostMsg =
   | { t: "panel"; top_row: number; blocks: Block[]; keys: SoftKey[]; ink?: InkArea; card?: boolean }
   /** Redraw some text rows of the panel without touching its keys or writing area. */
   | { t: "panel_rows"; rows: PatchRow[] }
+  /** Draw these keys of the panel again (matched by id), and nothing else: a selection moved. */
+  | { t: "panel_keys"; keys: SoftKey[] }
   /** Act on the drawing the tablet holds; `fetch` is answered with `strokes`. */
   | { t: "ink"; op: "undo" | "clear" | "fetch" }
   /** The last handwritten stroke was meant to be `name`: remember it. Answered with `learned`. */

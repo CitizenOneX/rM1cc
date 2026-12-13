@@ -360,3 +360,31 @@ test("a list prompt: its own keys in the bottom row, and as many entries as fit 
   // A short last page starts at the top too.
   assert.deepEqual(list(2).keys.filter((k) => k.row < 27).map((k) => k.row), [0, 2]);
 });
+
+test("a choice that stays keeps the prompt open, and moving the selection redraws only two keys", async () => {
+  const t = fake();
+  const panel = new Panel(t, { onSoftKey() {}, onCovered() {}, onSubmit() {} });
+  panel.setLive(true);
+  t.hello();
+  const stayed: string[] = [];
+  const answer = panel.choose({
+    title: "Mode",
+    body: "",
+    layout: "stack",
+    onStay: (id) => stayed.push(id),
+    choices: [{ id: "a", label: "Auto", on: true, stay: true }, { id: "m", label: "Manual", beside: true, stay: true }, { id: "c", label: "Close" }],
+  });
+  const before = t.sent.length;
+  t.emit("message", { t: "tap", key: "p1:m" });
+  assert.deepEqual(stayed, ["m"]);
+  assert.equal(panel.promptOpen, true);
+  assert.equal(t.sent.length, before, "nothing is redrawn until the selection moves");
+  panel.select("m");
+  const last = t.sent.at(-1) as { t: string; keys: { id: string; on?: boolean }[] };
+  assert.equal(last.t, "panel_keys");
+  assert.deepEqual(last.keys.map((k) => [k.id, k.on ?? false]), [["p1:a", false], ["p1:m", true]]);
+  panel.select("m"); // already selected: nothing to send
+  assert.equal(t.sent.length, before + 1);
+  t.emit("message", { t: "tap", key: "p1:c" });
+  assert.equal(await answer, "c");
+});
