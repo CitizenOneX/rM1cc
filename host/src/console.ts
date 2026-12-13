@@ -246,6 +246,9 @@ const modeName = (m: PermissionMode = mode) => MODE_NAMES[m] ?? m;
 /** Sessions start in Auto, as Claude Code does elsewhere here; RM1CC_MODE=default (or another mode) overrides. */
 const START_MODE = (process.env.RM1CC_MODE as PermissionMode | undefined) ?? "auto";
 let mode: PermissionMode = START_MODE;
+/** Offered on the tablet when a bare slash is written; the rest are reached by writing more. */
+const USUAL_COMMANDS = ["context", "usage", "compact", "rename", "sessions"];
+const OWN_COMMANDS = ["rename", "sessions", "mode", "stop", "quit"];
 function setMode(next: PermissionMode): Promise<void> {
   if (!live) return Promise.resolve();
   return session.setPermissionMode(next).then(
@@ -281,6 +284,8 @@ function startTablet(): void {
       handleLine(text, png ? [png] : []);
     },
   });
+  // Until the session lists its commands, the usual ones and rm1cc's own.
+  panel.setCommands(USUAL_COMMANDS, OWN_COMMANDS);
   tablet.on("message", (m) => {
     if (m.t === "hello") {
       tabletSeen = true;
@@ -758,6 +763,7 @@ const newSession = (): Session => new Session({
       rememberOwn(i.sessionId);
       sessionId = i.sessionId;
       slashCommands = new Set(i.slashCommands);
+      panel?.setCommands(USUAL_COMMANDS, [...OWN_COMMANDS, ...i.slashCommands]);
       void refreshTitle();
       say(`[ready] model=${i.model} credential=${i.credential} mode=${i.permissionMode} cwd=${i.cwd}`);
     },
