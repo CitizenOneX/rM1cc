@@ -312,7 +312,10 @@ export class Panel {
     if (this.#open) return;
     if (this.#writer && this.#answer) return this.#endAnswer(null);
     this.#last = null;
-    this.#writer = this.#writer ? null : { mode: "abc", draft: this.#draft, strokes: this.#strokes };
+    // Opens for drawing (handwriting a prompt as a picture is the usual way
+    // in), unless there is typed text waiting and no drawing.
+    const mode: WriterMode = this.#draft.text !== "" && this.#strokes === 0 ? "abc" : "draw";
+    this.#writer = this.#writer ? null : { mode, draft: this.#draft, strokes: this.#strokes };
     if (!this.#open) this.#send();
   }
 

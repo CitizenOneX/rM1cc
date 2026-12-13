@@ -235,14 +235,18 @@ let view: View | null = null;
 let tabletSeen = false;
 let tablet: Tablet | null = null;
 let panel: Panel | null = null;
-const MODES: PermissionMode[] = ["default", "acceptEdits", "plan"];
-let mode: PermissionMode = "default";
+const MODES: PermissionMode[] = ["auto", "default", "acceptEdits", "plan"];
+const MODE_NAMES: Partial<Record<PermissionMode, string>> = { auto: "Auto", default: "Manual", acceptEdits: "Accept edits", plan: "Plan" };
+const modeLabel = () => `Mode: ${MODE_NAMES[mode] ?? mode}`;
+/** Sessions start in Auto, as Claude Code does elsewhere here; RM1CC_MODE=default (or another mode) overrides. */
+const START_MODE = (process.env.RM1CC_MODE as PermissionMode | undefined) ?? "auto";
+let mode: PermissionMode = START_MODE;
 function setMode(next: PermissionMode): void {
   if (!live) return;
   void session.setPermissionMode(next).then(
     () => {
       mode = next;
-      panel?.setModeLabel(`Mode: ${mode}`);
+      panel?.setModeLabel(modeLabel());
       say(`[mode ${mode}]`);
     },
     (e) => say(`[mode change failed: ${e}]`),
@@ -273,7 +277,7 @@ function startTablet(): void {
       handleLine(text, png ? [png] : []);
     },
   });
-  panel.setModeLabel(`Mode: ${mode}`);
+  panel.setModeLabel(modeLabel());
   tablet.on("message", (m) => {
     if (m.t === "hello") {
       tabletSeen = true;
@@ -485,11 +489,12 @@ async function pickStart(): Promise<{ cwd: string; resume?: string; ours?: boole
 const session = new Session({
   cwd,
   continueLast: argv.includes("--continue"),
+  permissionMode: START_MODE,
   resume,
   events: {
     onReady: (i) => {
       mode = i.permissionMode as PermissionMode;
-      panel?.setModeLabel(`Mode: ${mode}`);
+      panel?.setModeLabel(modeLabel());
       rememberOwn(i.sessionId);
       say(`[ready] model=${i.model} credential=${i.credential} mode=${i.permissionMode} cwd=${i.cwd}`);
     },

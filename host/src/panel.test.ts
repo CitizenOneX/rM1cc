@@ -64,11 +64,12 @@ test("taps answer the open prompt; stale taps and dismissals do not", async () =
   assert.deepEqual(covered, [0, 6, 0]);
   // The reference card hides the whole page; closing it uncovers only after the tablet is told.
   t.emit("message", { t: "tap", key: "write" });
+  t.emit("message", { t: "tap", key: "w:abc" });
   t.emit("message", { t: "tap", key: "w:help" });
   assert.equal((t.sent.at(-1) as { card?: boolean }).card, true);
   t.emit("message", { t: "tap", key: "w:help" });
   t.emit("message", { t: "tap", key: "w:close" });
-  assert.deepEqual(covered, [0, 6, 0, 11, 27, 11, 0]);
+  assert.deepEqual(covered, [0, 6, 0, 18, 11, 27, 11, 0]);
 
   const second = panel.choose(spec);
   t.emit("message", { t: "tap", key: "p1:1" }); // the old prompt's key
@@ -138,6 +139,7 @@ test("writing on the tablet: strokes, a symbol key, then Send", () => {
   const say = (m: object) => t.emit("message", m);
   say({ t: "glyph", name: "h" }); // panel closed: ignored
   say({ t: "key", key: "home" });
+  say({ t: "tap", key: "w:abc" });
   for (const name of ["shift", "h", "i"]) say({ t: "glyph", name });
   const rows = t.sent.at(-1)!;
   assert.ok(rows.t === "panel_rows");
@@ -149,8 +151,8 @@ test("writing on the tablet: strokes, a symbol key, then Send", () => {
   assert.equal(t.sent.at(-1)!.t, "panel");
 
   // With a drawing, Send first asks the tablet for the strokes.
-  say({ t: "tap", key: "write" });
-  say({ t: "tap", key: "w:draw" });
+  say({ t: "tap", key: "write" }); // opens ready for drawing
+  assert.equal((t.sent.at(-1) as Extract<HostMsg, { t: "panel" }>).ink?.mode, "draw");
   say({ t: "ink", strokes: 1 });
   say({ t: "tap", key: "w:send" });
   assert.deepEqual(t.sent.at(-1), { t: "ink", op: "fetch" });

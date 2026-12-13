@@ -42,9 +42,9 @@ tools/doctor.sh
 | | |
 |---|---|
 | Left / Right buttons | Turn pages. `2/5 ▶` in the corner means there is more to read |
-| Home button, or **Write** | Open or close the writing panel |
+| Home button, or **Write** | Open or close the writing panel (it opens ready for drawing) |
 | **Esc** | Dismiss a prompt (denies a permission request); otherwise stop Claude |
-| **Mode** | Cycle the permission mode: default, acceptEdits, plan |
+| **Mode** | Cycle the permission mode: Auto, Manual, Accept edits, Plan. Sessions start in Auto; `RM1CC_MODE=default` starts them in Manual |
 | **Refresh** | Redraw cleanly if the screen has ghosting |
 
 When Claude asks permission or asks a question, the answers appear as keys.
@@ -65,7 +65,8 @@ Keys act when you lift off. Hold one for over a second and a half to cancel.
   character you meant. The text is corrected and the tablet remembers your
   way of drawing it.
 - **Sym** gives a page of symbol keys.
-- **Draw** gives a bigger box for a sketch. **Send** shows it to Claude along
+- The panel opens on **Draw**, a big box for handwriting or a sketch; **abc**
+  switches to one-character strokes. **Send** shows it to Claude along
   with anything you wrote, and the sketch appears in the conversation under
   your prompt.
 - Only the pen writes in the box, so you can rest your hand.
