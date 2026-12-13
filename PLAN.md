@@ -572,12 +572,13 @@ No Toltec, no launcher install, nothing written to the root filesystem.
   runs tripped the limit and the tablet rebooted.)
 - **If everything hangs**: hold Power to reboot. Nothing of ours starts at
   boot, so the tablet comes up stock.
-- **While xochitl is stopped**, the Power button does nothing: the system
-  is configured to leave it to xochitl (`HandlePowerKey=ignore`) [measured],
-  and the renderer does not handle it. So the tablet does not sleep while
-  the renderer runs; to sleep, leave first. Suspend and an idle timer are
-  not built: they need someone at the tablet to wake it, so they could not
-  be tested unattended. The battery level is reported every minute and
+- **While xochitl is stopped**, the system leaves the Power button alone
+  (`HandlePowerKey=ignore`) [measured], so the renderer handles it: a press
+  suspends the tablet the way xochitl does (`systemctl suspend`), as does
+  20 minutes with nothing happening. The link to the Mac dies during a
+  sleep; the Mac keeps trying and starts the renderer afresh once the
+  tablet is back, and the woken renderer keeps the screen for it for a
+  minute. The battery level is reported every minute and
   shown in the status bar at 20% or below. USB networking is unaffected.
 - **If the link drops** (cable pulled, tablet rebooted), the renderer exits
   and xochitl returns; the host keeps the conversation and retries every
@@ -643,7 +644,7 @@ What that cannot show, and needs a person:
 - **Palm and finger behaviour** around the keys and the writing box.
 - **Ghosting** after long use with the panels opening and closing.
 
-Not built: sleep while the renderer runs (§9), images in the transcript,
+Not built: images in the transcript,
 a handwritten note with a denial (deny, then write the follow-up), prompt
 history.
 

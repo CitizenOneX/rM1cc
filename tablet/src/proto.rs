@@ -166,6 +166,8 @@ pub enum HostMsg {
     /// The last handwritten stroke was meant to be `name`: remember it as
     /// another way of drawing that. Answered with `learned`.
     Learn { name: String },
+    /// The answer to the tablet's `awake`: the link survived the sleep.
+    Ack,
     Bye {
         #[serde(default)]
         reason: String,
@@ -275,6 +277,8 @@ pub enum TabletMsg<'a> {
     /// A page was drawn; `ms` is request-to-refresh-complete.
     Ack { id: u32, draw_ms: u32, refresh_ms: u32 },
     Log { msg: String },
+    /// The tablet has woken from sleep. A host that hears it answers `ack`.
+    Awake,
     Bye { reason: &'a str },
 }
 

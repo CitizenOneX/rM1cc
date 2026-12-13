@@ -297,6 +297,31 @@ impl Waiter {
     }
 }
 
+impl Framebuffer {
+    /// The pixels of `rect`, to put back later with `paste`.
+    pub fn copy(&self, rect: Rect) -> Vec<u8> {
+        let Some(r) = rect.clipped() else { return Vec::new() };
+        let mut out = Vec::with_capacity((r.w * r.h * 2) as usize);
+        for y in r.y..r.y + r.h {
+            let off = y as usize * self.stride + r.x as usize * 2;
+            out.extend_from_slice(unsafe { std::slice::from_raw_parts(self.ptr.add(off), r.w as usize * 2) });
+        }
+        out
+    }
+
+    pub fn paste(&mut self, rect: Rect, pixels: &[u8]) {
+        let Some(r) = rect.clipped() else { return };
+        let line = r.w as usize * 2;
+        if pixels.len() != line * r.h as usize {
+            return;
+        }
+        for (i, y) in (r.y..r.y + r.h).enumerate() {
+            let off = y as usize * self.stride + r.x as usize * 2;
+            unsafe { std::slice::from_raw_parts_mut(self.ptr.add(off), line) }.copy_from_slice(&pixels[i * line..(i + 1) * line]);
+        }
+    }
+}
+
 impl Surface for Framebuffer {
     fn fill(&mut self, rect: Rect, colour: u16) {
         let Some(r) = rect.clipped() else { return };

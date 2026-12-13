@@ -31,6 +31,15 @@ tablet for two seconds. Never hold Home while the tablet powers on: that
 puts it in a recovery mode (blank, no network; hold Power ten seconds, then
 press it once).
 
+To sleep: press the **Power** button once; press it again to wake. While
+asleep the screen shows the reMarkable's own sleep picture. It also sleeps
+after 20 minutes with no touch, stroke or button and nothing new from Claude
+(put another number of minutes in `/home/root/rm1cc/idle-minutes` on the
+tablet; `0` for never). Claude carries on working on the Mac meanwhile.
+On waking the screen is blank under "awake - connecting to the Mac": the
+page comes back once the Mac has found the tablet again, which over Wi-Fi
+takes up to half a minute.
+
 Check the setup at any time, without changing anything:
 
 ```

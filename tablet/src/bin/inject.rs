@@ -104,6 +104,7 @@ fn main() {
                 "left" => 105,
                 "right" => 106,
                 "home" => 102,
+                "power" => 116,
                 other => {
                     eprintln!("inject: no key named {other}");
                     std::process::exit(2);
