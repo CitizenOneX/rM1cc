@@ -155,6 +155,7 @@ export class Session {
   send(text: string, pngImages: Buffer[] = []): void {
     const uuid = randomUUID();
     if (this.#shared) this.#mine.add(uuid);
+    this.#began = Date.now();
     this.#queue.push({
       type: "user",
       uuid,
@@ -211,6 +212,13 @@ export class Session {
 
   /** Whether the text of the assistant message now arriving has been passed on as it streamed. */
   #streamed = false;
+  /** The message whose text is arriving piece by piece, and those that did. */
+  #streaming: string | null = null;
+  /** When the turn under way began, as seen here. */
+  #began = 0;
+  #streamedIds = new Set<string>();
+  /** Assistant messages already shown: a shared session can deliver one twice. */
+  #shown = new Set<string>();
 
   /** Pump the SDK's message stream until the session ends. */
   async run(): Promise<void> {
@@ -300,26 +308,38 @@ export class Session {
           const text = blocks.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("\n");
           if (msg.isSynthetic || text.startsWith("[Request interrupted")) break;
           const images = blocks.filter((b) => b.type === "image").length;
-          if (text !== "" || images > 0) this.#events.onUser?.(text, images);
+          if (text !== "" || images > 0) {
+            this.#began = Date.now();
+            this.#events.onUser?.(text, images);
+          }
           break;
         }
         case "stream_event": {
           // Top-level assistant text only; subagent output is not shown live.
           if (msg.parent_tool_use_id !== null) break;
           const ev = msg.event;
+          if (ev.type === "message_start") this.#streaming = ev.message.id;
           if (ev.type === "content_block_delta" && ev.delta.type === "text_delta") {
             this.#streamed = true;
+            if (this.#streaming !== null) remember(this.#streamedIds, this.#streaming);
             this.#events.onText(ev.delta.text);
           }
           break;
         }
         case "assistant":
           if (msg.parent_tool_use_id !== null) break;
+          if (msg.uuid) {
+            if (this.#shown.has(msg.uuid)) break;
+            remember(this.#shown, msg.uuid);
+          }
           for (const block of msg.message.content) {
             if (block.type === "tool_use") this.#events.onToolUse(block.name, block.input);
             // Text that was never streamed: what a slash command answered
-            // with (/context, /cost), which Claude Code writes itself.
-            else if (block.type === "text" && !this.#streamed) this.#events.onText(block.text);
+            // with (/context, /cost), which Claude Code writes itself. A
+            // reply comes as several messages (thinking, then text) under
+            // one id, and a shared session does not keep them in step with
+            // the pieces, so the id says whether the text was streamed.
+            else if (block.type === "text" && !this.#streamed && !this.#streamedIds.has(msg.message.id)) this.#events.onText(block.text);
           }
           this.#streamed = false;
           break;
@@ -328,10 +348,17 @@ export class Session {
           this.#events.onTurnEnd({
             ok: msg.subtype === "success" && !msg.is_error,
             detail: msg.subtype === "success" ? "" : msg.subtype,
-            durationMs: msg.duration_ms,
+            // A shared session's worker can report no time at all.
+            durationMs: msg.duration_ms || (this.#began > 0 ? Date.now() - this.#began : 0),
           });
           break;
       }
     }
   }
+}
+
+/** Add to a set that only needs its newest entries. */
+function remember(set: Set<string>, id: string): void {
+  set.add(id);
+  if (set.size > 64) set.delete(set.values().next().value as string);
 }
