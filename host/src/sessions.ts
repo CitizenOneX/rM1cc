@@ -167,6 +167,15 @@ export function kebab(text: string, maxWords = Infinity): string {
     .join("-");
 }
 
+const SMALL_WORDS = new Set("a an and are as at be by for from in into is it of on or that the this to was with".split(" "));
+
+/** A few telling words of a title, hyphenated: "Why the sky is blue" -> "why-sky-blue". */
+export function topicWords(title: string, maxWords = 4): string {
+  const words = kebab(title).split("-").filter(Boolean);
+  const telling = words.filter((w) => !SMALL_WORDS.has(w));
+  return (telling.length > 0 ? telling : words).slice(0, maxWords).join("-");
+}
+
 /**
  * How this computer is named at the start of session names
  * ("mini-rm1cc-..."): the one line of ~/.config/rm1cc/machine if there is
@@ -183,11 +192,14 @@ export function namePrefix(cwd: string): string {
   return `${machineName()}-${kebab(place(cwd).split(" / ")[0]!)}-`;
 }
 
-/** What a session is called now: the name it was given, or else Claude's summary. "" if it is not stored yet. */
-export async function sessionTitle(sessionId: string, dir: string): Promise<{ title: string; named: boolean }> {
+/**
+ * What a session is called now: its title as the list shows it. "" if it is
+ * not stored yet. (The SDK reports Claude's own title and a name given with
+ * /rename in the same field, so the two cannot be told apart here.)
+ */
+export async function sessionTitle(sessionId: string, dir: string): Promise<string> {
   const info = await getSessionInfo(sessionId, { dir }).catch(() => undefined);
-  const named = (info?.customTitle ?? "").trim();
-  return { title: named || (info?.summary ?? "").replace(/\s+/g, " ").trim(), named: named !== "" };
+  return (info?.customTitle ?? info?.summary ?? "").replace(/\s+/g, " ").trim();
 }
 
 /** Give a session a name, as /rename does. */

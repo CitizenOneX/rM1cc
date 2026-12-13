@@ -33,7 +33,7 @@ import type { PermissionRequest } from "./session.ts";
 import { Panel, SOFT_ROWS } from "./panel.ts";
 import type { Choice, Prompt } from "./panel.ts";
 import { Coverage, Measure } from "./glyphs.ts";
-import { history, kebab, namePrefix, nameSession, place, rememberOwn, sessionFile, sessionStamp, sessionTitle, starts, tilde } from "./sessions.ts";
+import { history, kebab, namePrefix, topicWords, nameSession, place, rememberOwn, sessionFile, sessionStamp, sessionTitle, starts, tilde } from "./sessions.ts";
 import { loadImage, pngBitmap } from "./image.ts";
 import { setPictures } from "./layout.ts";
 import { strokesToPng } from "./png.ts";
@@ -260,7 +260,7 @@ let battery = "";
 function startTablet(): void {
   if (tablet) return tablet.connect();
   tablet = new Tablet();
-  view = new View(tablet, () => ({ status: statusLine(), rows: transcript.rows(), right: battery }), "a2", SOFT_ROWS);
+  view = new View(tablet, () => ({ status: statusLine(), rows: transcript.rows(), right: [live ? modeName() : "", battery].filter(Boolean).join("  ") }), "a2", SOFT_ROWS);
   panel = new Panel(tablet, {
     onSoftKey: (key) => {
       if (key === "menu") void menu();
@@ -321,7 +321,7 @@ function setBusy(next: boolean): void {
   panel?.setBusy(next);
 }
 
-/** What the open session is called ("" until known), whether that is a name it was given, and its id. */
+/** What the open session is called ("" until known), whether it was named here (so Claude's summary must not replace it), and its id. */
 let title = "";
 let named = false;
 let sessionId = "";
@@ -330,12 +330,12 @@ let slashCommands = new Set<string>();
 /** The session is being left for the list, not ended. */
 let toList = false;
 
-/** The status bar's left side: the session's name, the permission mode, what is happening. */
+/** The status bar's left side: the session's name and what is happening. (The mode is on the right, by the page count.) */
 function statusLine(): string {
   if (!live) return tabletStatus;
-  const rest = `${modeName()} · ${tabletStatus}`;
-  // The name gives way first: the page count and the state must stay readable.
-  const room = (cell?.cols ?? 48) - 14 - rest.length - 3;
+  const rest = tabletStatus;
+  // The name gives way first: the mode, the page count and the state must stay readable.
+  const room = (cell?.cols ?? 48) - (modeName().length + 2 + (battery ? battery.length + 2 : 0) + 9) - rest.length - 4;
   const name = title || place(cwd);
   const shown = [...name].length <= room ? name : room >= 6 ? `${[...name].slice(0, room - 1).join("")}…` : "";
   return shown ? `${shown} · ${rest}` : rest;
@@ -345,9 +345,8 @@ function statusLine(): string {
 async function refreshTitle(): Promise<void> {
   if (!sessionId || named) return;
   const now = await sessionTitle(sessionId, cwd);
-  if (now.title && (now.title !== title || now.named !== named)) {
-    title = now.title;
-    named = now.named;
+  if (now && now !== title) {
+    title = now;
     view?.invalidate();
   }
 }
@@ -356,7 +355,7 @@ async function refreshTitle(): Promise<void> {
 async function rename(name: string): Promise<void> {
   const tidy = kebab(name);
   if (!tidy) return;
-  if (!sessionId) return note("The session can be named once it has started (after the first message).");
+  if (!sessionId) return note("A new session can be named after its first message.");
   try {
     await nameSession(sessionId, tidy, cwd);
     title = tidy;
@@ -370,26 +369,28 @@ async function rename(name: string): Promise<void> {
 /** Offer a name (machine-repository-topic) or a box to write one in. */
 async function renameFlow(): Promise<void> {
   if (!panel) return;
-  if (!sessionId) return note("The session can be named once it has started (after the first message).");
+  if (!sessionId) return note("A new session can be named after its first message.");
   const prefix = namePrefix(cwd);
   await refreshTitle();
-  // Claude's summary, as a few hyphenated words after the prefix.
-  const topic = named ? "" : kebab(title, 4);
+  // A title already in lower-case-with-hyphens is a name someone gave it;
+  // anything else is Claude's summary, offered as a few words after the prefix.
+  const isName = title !== "" && kebab(title) === title && title.includes("-");
+  const topic = isName ? "" : topicWords(title);
   const suggestion = topic ? prefix + topic : "";
   const choice = await panel.choose({
     title: "Name this session",
-    body: named ? `Now: ${title}` : "",
+    body: title ? `Now: ${title}` : "",
     layout: "stack",
     choices: [
-      ...(suggestion ? [{ id: "use", label: suggestion }] : []),
-      { id: "write", label: `Write one: ${prefix}...` },
+      ...(suggestion ? [{ id: "use", label: `Use ${suggestion}` }] : []),
+      { id: "write", label: isName && title.startsWith(prefix) ? "Change it" : `Write one: ${prefix}...` },
       { id: "", label: "", gap: true },
       { id: "cancel", label: "Cancel" },
     ],
   });
   if (choice === "use") return rename(suggestion);
   if (choice !== "write") return;
-  const written = await panel.compose("session name", undefined, named && title.startsWith(prefix) ? title : prefix);
+  const written = await panel.compose("session name", undefined, isName && title.startsWith(prefix) ? title : prefix);
   if (written && kebab(written) !== kebab(prefix)) await rename(written);
 }
 
@@ -722,6 +723,9 @@ try {
       tabletStatus = "ready";
       (view as View | null)?.showLatest();
     }
+    // A session being picked up has its id already; a new one gets it with its first reply.
+    sessionId = resume ?? "";
+    named = false;
     session = newSession();
     first = false;
     live = true;
