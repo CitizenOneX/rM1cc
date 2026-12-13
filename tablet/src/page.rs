@@ -131,10 +131,11 @@ pub fn draw_key<S: Surface>(s: &mut S, t: &mut TextRenderer, key: &SoftKey, pres
     if !pressed {
         s.fill(Rect::new(outer.x + border, outer.y + border, outer.w - 2 * border, outer.h - 2 * border), WHITE);
     }
-    let label = truncate(&key.label, (key.w - 1).max(0) as usize);
+    let label = truncate(&key.label, (key.w - if key.left { 2 } else { 1 }).max(0) as usize);
     let cells = label.chars().count() as i32;
     let style = Style { bold: true, inverse: pressed, underline: false };
-    t.draw(s, r.x + (r.w - cells * g.cell_w) / 2, r.y + (r.h - g.cell_h) / 2, &label, style, false);
+    let x = if key.left { r.x + g.cell_w } else { r.x + (r.w - cells * g.cell_w) / 2 };
+    t.draw(s, x, r.y + (r.h - g.cell_h) / 2, &label, style, false);
 }
 
 /// Draw the panel's text and keys over whatever is there (the caller
@@ -199,7 +200,7 @@ mod tests {
     fn keys_draw_inside_their_rect_and_invert_when_pressed() {
         let mut t = TextRenderer::new(28);
         let g = Grid::for_renderer(&t);
-        let key = SoftKey { id: "a".into(), label: "Deny".into(), col: 32, row: 24, w: 16, h: 3 };
+        let key = SoftKey { id: "a".into(), label: "Deny".into(), col: 32, row: 24, w: 16, h: 3, left: false };
         let r = key_rect(&g, &key);
         assert_eq!((r.w, r.h), (16 * 28, 3 * 60));
         let count = |s: &MemSurface| {

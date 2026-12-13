@@ -49,7 +49,8 @@ export type HostMsg =
 export type InkArea = { row: number; h: number; mode: "graffiti" | "draw" };
 
 /** A touch target on the content grid. */
-export type SoftKey = { id: string; label: string; col: number; row: number; w: number; h: number };
+/** `left`: the label starts at the left edge (list entries) instead of being centred. */
+export type SoftKey = { id: string; label: string; col: number; row: number; w: number; h: number; left?: boolean };
 
 /** New contents for one row: runs, a rule, or (with neither) blank. */
 export type PatchRow = { row: number; line?: Line; rule?: boolean };

@@ -125,7 +125,7 @@ async function askBoth(
   mine.abort(); // closes the tablet prompt if the Mac answered
   if (answer === null || "tap" in answer) {
     pendingAnswer = null;
-    const label = answer && tabletPrompt.choices.find((c) => c.id === answer.tap)?.label;
+    const label = answer && tabletPrompt.choices.find((c) => !c.heading && c.id === answer.tap)?.label.replace(/\s+/g, " ");
     say(answer ? `(tablet: ${label})` : signal.aborted ? "(request withdrawn)" : "(dismissed on the tablet)");
   }
   return answer;
@@ -364,12 +364,21 @@ async function pickStart(): Promise<{ cwd: string; resume?: string }> {
   const never = new AbortController().signal;
   for (;;) {
     const list = await starts(46);
-    say("\nPick up a session, or start a new one:");
-    list.forEach((e, i) => say(`  ${i + 1}. ${e.resume ? e.label : `+ new in ${tilde(e.cwd)}`}`));
-    const choices: Choice[] = list.map((e, i) => ({ id: String(i + 1), label: e.label }));
+    const firstFolder = list.findIndex((e) => !e.resume);
+    const NEW = "Start a new session in";
+    const choices: Choice[] = [];
+    if (firstFolder !== 0) say("\nPick up a session:");
+    list.forEach((e, i) => {
+      if (i === firstFolder) {
+        say(`${NEW}:`);
+        if (i > 0) choices.push({ id: "", label: NEW, heading: true });
+      }
+      say(`  ${i + 1}. ${e.plain}`);
+      choices.push({ id: String(i + 1), label: e.label, left: true });
+    });
     const answer = await askBoth(
       "number, or a folder for a new session> ",
-      { title: "Start", body: "Pick up a session (>) or start a new one (+).", choices, layout: "stack" },
+      { title: firstFolder === 0 ? NEW : "Pick up a session", body: "", choices, layout: "stack" },
       never,
     );
     if (answer === null) continue; // dismissed on the tablet: ask again

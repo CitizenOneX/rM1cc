@@ -11,7 +11,8 @@ import type { Block, InkArea, Line, SoftKey, TabletMsg } from "./proto.ts";
 import type { Tablet } from "./tablet.ts";
 
 export type SoftKeyId = "esc" | "mode" | "refresh";
-export type Choice = { id: string; label: string };
+/** `left`: a list entry, label at the left. `heading`: not a key, a line of text between keys (stack layout). */
+export type Choice = { id: string; label: string; left?: boolean; heading?: boolean };
 export type Prompt = {
   title: string;
   body: string;
@@ -195,10 +196,11 @@ export function layoutPanel(
 
   const { spec, seq } = prompt;
   const n = spec.choices.length;
-  const keyRows = spec.layout === "row" ? ROW_KEY_H : STACK_KEY_H * n;
+  const stackH = (c: Choice) => (c.heading ? 1 : STACK_KEY_H);
+  const keyRows = spec.layout === "row" ? ROW_KEY_H : spec.choices.reduce((sum, c) => sum + stackH(c), 0);
   // Rule, title, body, keys. Keep at least a third of the screen for the transcript.
   const maxBody = Math.max(1, Math.floor((rows * 2) / 3) - SOFT_ROWS - 2 - keyRows);
-  let body = wrap(spec.body, cols);
+  let body = spec.body === "" ? [] : wrap(spec.body, cols);
   if (body.length > maxBody) {
     body = body.slice(0, maxBody);
     const last = [...body[maxBody - 1]!];
@@ -219,7 +221,9 @@ export function layoutPanel(
       const w = Math.floor(cols / n);
       keys.push({ id, label: c.label, col: i * w, row: keysTop, w: i === n - 1 ? cols - i * w : w, h: ROW_KEY_H });
     } else {
-      keys.push({ id, label: c.label, col: 0, row: keysTop + i * STACK_KEY_H, w: cols, h: STACK_KEY_H });
+      const row = keysTop + spec.choices.slice(0, i).reduce((sum, p) => sum + stackH(p), 0);
+      if (c.heading) blocks.push({ k: "text", col: 0, row, lines: [[{ s: c.label, b: true }]] });
+      else keys.push({ id, label: c.label, col: 0, row, w: cols, h: STACK_KEY_H, ...(c.left ? { left: true } : {}) });
     }
   });
   return { top_row: top, blocks, keys };

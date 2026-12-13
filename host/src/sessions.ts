@@ -6,7 +6,8 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { getSessionMessages, listSessions } from "@anthropic-ai/claude-agent-sdk";
 
-export type Start = { label: string; cwd: string; resume?: string };
+/** `label` is for the tablet's list; `plain` for a terminal line. */
+export type Start = { label: string; plain: string; cwd: string; resume?: string };
 
 /** Extra folders to offer, one path per line (`~` allowed, `#` comments). */
 export const FOLDERS_FILE = join(homedir(), ".config", "rm1cc", "folders");
@@ -28,12 +29,25 @@ export function tail(path: string, width: number): string {
   return chars.length <= width ? path : `…${chars.slice(chars.length - width + 1).join("")}`;
 }
 
-/** One line for a session: title, then where and when. */
+/**
+ * The name a folder goes by. With one worktree per branch, every default
+ * branch lives in a folder called "main", so that name alone says nothing:
+ * the project above it does.
+ */
+export function place(cwd: string): string {
+  const parts = cwd.split("/").filter((p) => p !== "");
+  const last = parts.at(-1) ?? "/";
+  return ["main", "master", "trunk"].includes(last) && parts.length > 1 ? parts.at(-2)! : last;
+}
+
+/** One line for a session: its title at the left; project and age in a column at the right. */
 export function sessionLabel(s: { summary: string; cwd: string; lastModified: number }, width: number, now = Date.now()): string {
-  const where = ` (${tail(tilde(s.cwd), 12)}, ${ago(s.lastModified, now)})`;
+  const name = [...place(s.cwd)];
+  const where = `${name.length > 14 ? `${name.slice(0, 13).join("")}…` : name.join("")} ${ago(s.lastModified, now).padStart(3)}`;
   const title = [...s.summary.replace(/\s+/g, " ").trim()];
-  const room = Math.max(4, width - 2 - [...where].length);
-  return `> ${title.length > room ? `${title.slice(0, room - 1).join("")}…` : title.join("")}${where}`;
+  const room = Math.max(4, width - [...where].length - 2);
+  const shown = title.length > room ? `${title.slice(0, room - 1).join("")}…` : title.join("");
+  return `${shown}${" ".repeat(room - [...shown].length + 2)}${where}`;
 }
 
 /**
@@ -45,7 +59,12 @@ export async function starts(width: number, maxSessions = 5, maxFolders = 5): Pr
   const sessions = all.filter((s) => s.cwd && existsSync(s.cwd) && !s.archived);
   const out: Start[] = sessions
     .slice(0, maxSessions)
-    .map((s) => ({ label: sessionLabel({ summary: s.summary, cwd: s.cwd!, lastModified: s.lastModified }, width), cwd: s.cwd!, resume: s.sessionId }));
+    .map((s) => ({
+      label: sessionLabel({ summary: s.summary, cwd: s.cwd!, lastModified: s.lastModified }, width),
+      plain: `${s.summary.replace(/\s+/g, " ").trim().slice(0, 60)}  (${tilde(s.cwd!)}, ${ago(s.lastModified)} ago)`,
+      cwd: s.cwd!,
+      resume: s.sessionId,
+    }));
   const folders: string[] = [];
   const add = (p: string) => {
     const full = resolve(home(p));
@@ -57,7 +76,7 @@ export async function starts(width: number, maxSessions = 5, maxFolders = 5): Pr
     }
   }
   for (const s of sessions) add(s.cwd!);
-  for (const f of folders.slice(0, maxFolders)) out.push({ label: `+ new in ${tail(tilde(f), width - 9)}`, cwd: f });
+  for (const f of folders.slice(0, maxFolders)) out.push({ label: tail(tilde(f), width), plain: tilde(f), cwd: f });
   return out;
 }
 

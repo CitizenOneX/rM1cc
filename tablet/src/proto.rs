@@ -148,6 +148,9 @@ pub struct SoftKey {
     pub row: i32,
     pub w: i32,
     pub h: i32,
+    /// Label starts at the left edge (list entries) instead of being centred.
+    #[serde(default)]
+    pub left: bool,
 }
 
 /// New contents for one row of the content grid: runs of text, a rule, or

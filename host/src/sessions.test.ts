@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { homedir } from "node:os";
 import { test } from "node:test";
-import { ago, sessionLabel, tail, tilde } from "./sessions.ts";
+import { ago, place, sessionLabel, tail, tilde } from "./sessions.ts";
 
 test("session labels fit the key and keep the end of the folder", () => {
   const now = 1_000_000_000_000;
@@ -12,6 +12,8 @@ test("session labels fit the key and keep the end of the folder", () => {
   assert.equal(tail("/Volumes/Projects/webapp/main", 12), "…webapp/main");
   assert.equal(tilde(`${homedir()}/code`), "~/code");
   const label = sessionLabel({ summary: "Fix the  flaky\nreconnect test in the tablet link", cwd: "/Volumes/Projects/webapp/main", lastModified: now - 7_200_000 }, 46, now);
-  assert.equal([...label].length <= 46, true);
-  assert.equal(label, "> Fix the flaky reconnect … (…webapp/main, 2h)");
+  assert.equal(label, "Fix the flaky reconnect test in t…  webapp  2h");
+  assert.equal([...label].length, 46);
+  assert.equal(place("/Volumes/Projects/webapp/fix-thing"), "fix-thing");
+  assert.equal(sessionLabel({ summary: "Hi", cwd: "/a/scratchpad", lastModified: now - 60_000 }, 30, now), "Hi              scratchpad  1m");
 });
