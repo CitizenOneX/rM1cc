@@ -8,7 +8,8 @@ const KIND_JSON = 0x4a;
 const MAX_FRAME = 16 * 1024 * 1024;
 
 /** A run of text in one style. Each code point occupies one cell. */
-export type Run = { s: string; b?: boolean; inv?: boolean; u?: boolean };
+/** `p`: prose, drawn in the proportional font (widths from the tablet's `hello`), not one cell per character. */
+export type Run = { s: string; b?: boolean; inv?: boolean; u?: boolean; p?: boolean };
 export type Line = Run[];
 
 export type Block =
@@ -70,6 +71,10 @@ export type TabletMsg =
       os?: string;
       /** Characters the font has: start0, end0, start1, end1, ... (inclusive). */
       glyphs?: number[];
+      /** The prose font: cp0, advance0, cp1, advance1, ... in pixels. */
+      prose?: number[];
+      /** Pixels a bold prose character is wider by. */
+      prose_bold?: number;
     }
   /** Sent at start and every minute. */
   | { t: "status"; battery: number; charging: boolean }

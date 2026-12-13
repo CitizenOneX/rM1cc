@@ -56,3 +56,23 @@ test("pagination and blocks", () => {
     { k: "text", col: 0, row: 1, lines: [[], [{ s: "b" }]] },
   ]);
 });
+
+test("prose wraps by the width of its letters; code and list markers stay on the grid", async () => {
+  const { Measure } = await import("./glyphs.ts");
+  // A toy font: i is 10 wide, m 30, everything else it has 20; cells are 28; bold adds 2.
+  const table: number[] = [];
+  for (const ch of "abcdefghijklmnopqrstuvwxyz .,") table.push(ch.codePointAt(0)!, ch === "i" ? 10 : ch === "m" ? 30 : 20);
+  const m = new Measure(28, table, 2);
+  assert.equal(m.text("mi", { p: true }), 40);
+  assert.equal(m.text("mi", { p: true, b: true }), 44);
+  assert.equal(m.text("mi", {}), 56);
+  assert.equal(m.text("ẋ→", { p: true }), 20 + 28); // a mark takes no room; a missing letter takes a cell
+  // 10 cells = 280 units: twenty-eight i's fit on a line, but only nine m's.
+  const narrow = markdownRows("i".repeat(28) + " " + "m".repeat(9) + " mm", 10, m);
+  assert.deepEqual(narrow.map((r) => ("line" in r ? r.line.map((x) => x.s).join("") : "")), ["i".repeat(28), "m".repeat(9), "mm"]);
+  assert.ok(narrow.every((r) => "line" in r && r.line.every((x) => x.p)));
+  const mixed = markdownRows("- say `ls -l` now", 20, m);
+  assert.deepEqual("line" in mixed[0]! && mixed[0].line, [{ s: "• " }, { s: "say ", p: true }, { s: "ls -l", p: false }, { s: " now", p: true }]);
+  const code = markdownRows("```\nab\n```", 10, m);
+  assert.ok(code.every((r) => "line" in r && r.line.every((x) => !x.p)));
+});

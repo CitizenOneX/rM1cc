@@ -31,7 +31,7 @@ import { ApiKeyCredentialError, Session } from "./session.ts";
 import type { PermissionRequest } from "./session.ts";
 import { Panel, SOFT_ROWS } from "./panel.ts";
 import type { Choice, Prompt } from "./panel.ts";
-import { Coverage } from "./glyphs.ts";
+import { Coverage, Measure } from "./glyphs.ts";
 import { history, starts, tilde } from "./sessions.ts";
 import { strokesToPng } from "./png.ts";
 import { Tablet } from "./tablet.ts";
@@ -276,6 +276,7 @@ function startTablet(): void {
         say(`[tablet] WARNING: the tablet runs OS ${m.os}; this has only been tested on ${TESTED_OS.join(", ")}. If the screen misbehaves, hold Left+Right for 2 s to leave.`);
       }
       if (m.glyphs) transcript.setCoverage(new Coverage(m.glyphs));
+      transcript.setMeasure(process.env.RM1CC_MONO ? Measure.cells() : new Measure(m.cell_w, m.prose, m.prose_bold));
       transcript.setWidth(m.cols);
       view?.invalidate();
     } else if (m.t === "status") {

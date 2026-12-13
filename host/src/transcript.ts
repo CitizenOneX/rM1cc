@@ -3,6 +3,7 @@
 // Finished items are laid out once and cached; only the item still being
 // streamed is laid out again as text arrives.
 
+import { Measure } from "./glyphs.ts";
 import type { Coverage } from "./glyphs.ts";
 import { markdownRows, transcriptRows } from "./layout.ts";
 import type { Item, Row } from "./layout.ts";
@@ -51,6 +52,7 @@ export class Transcript {
   #entries: Entry[] = [];
   #width: number;
   #coverage: Coverage | null = null;
+  #measure = Measure.cells();
 
   constructor(width: number) {
     this.#width = width;
@@ -59,6 +61,12 @@ export class Transcript {
   /** Tell the transcript which characters the tablet's font has. */
   setCoverage(coverage: Coverage): void {
     this.#coverage = coverage;
+    for (const e of this.#entries) e.rows = undefined;
+  }
+
+  /** How wide the tablet draws things (its prose font, if it has one). */
+  setMeasure(measure: Measure): void {
+    this.#measure = measure;
     for (const e of this.#entries) e.rows = undefined;
   }
 
@@ -112,8 +120,8 @@ export class Transcript {
         const tidy = (s: string) => this.#coverage?.tidy(s) ?? s;
         e.rows =
           e.item.role === "assistant"
-            ? markdownRows(tidy(e.done ? e.item.markdown : closeDangling(e.item.markdown)), this.#width)
-            : transcriptRows([{ ...e.item, markdown: tidy(e.item.markdown) }], this.#width);
+            ? markdownRows(tidy(e.done ? e.item.markdown : closeDangling(e.item.markdown)), this.#width, this.#measure)
+            : transcriptRows([{ ...e.item, markdown: tidy(e.item.markdown) }], this.#width, this.#measure);
       }
       if (e.rows.length === 0) continue;
       // Consecutive notes stack tightly; everything else gets a blank row.

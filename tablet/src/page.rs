@@ -68,15 +68,23 @@ fn draw_line<S: Surface>(s: &mut S, t: &mut TextRenderer, g: &Grid, col: i32, ro
     if !(0..g.rows).contains(&row) {
         return;
     }
-    let mut c = col;
+    // Runs follow one another by pixel: fixed-width ones a cell per
+    // character, prose ones as wide as their letters.
+    let max_x = g.margin_x + g.cols * g.cell_w;
+    let y = g.content_top + row * g.cell_h;
+    let mut x = g.margin_x + col * g.cell_w;
     for run in line {
-        let room = (g.cols - c).max(0) as usize;
+        let style = Style { bold: run.b, inverse: run.inv, underline: run.u };
+        if run.p {
+            x += t.draw_prose(s, x, y, &run.s, style, max_x);
+            continue;
+        }
+        let room = ((max_x - x) / g.cell_w).max(0) as usize;
         if room == 0 {
             break;
         }
         let text = truncate(&run.s, room);
-        let style = Style { bold: run.b, inverse: run.inv, underline: run.u };
-        c += t.draw(s, g.margin_x + c * g.cell_w, g.content_top + row * g.cell_h, &text, style, antialias);
+        x += t.draw(s, x, y, &text, style, antialias) * g.cell_w;
     }
 }
 
@@ -179,7 +187,7 @@ mod tests {
         let mut t = TextRenderer::new(28);
         let g = Grid::for_renderer(&t);
         let mut s = MemSurface::new();
-        let run = |text: &str| Run { s: text.into(), b: false, inv: false, u: false };
+        let run = |text: &str| Run { s: text.into(), b: false, inv: false, u: false, p: false };
         let rows = [
             PatchRow { row: 2, line: vec![run("hello")], rule: false },
             PatchRow { row: 3, line: vec![], rule: true },

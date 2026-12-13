@@ -25,6 +25,10 @@ pub struct Run {
     /// Underline.
     #[serde(default)]
     pub u: bool,
+    /// Prose: drawn in the proportional font, each character as wide as
+    /// the `prose` table in `hello` says, instead of one cell each.
+    #[serde(default)]
+    pub p: bool,
 }
 
 /// A block on a page, positioned on the cell grid of the content area.
@@ -180,6 +184,10 @@ pub enum TabletMsg<'a> {
         os: &'a str,
         /// The characters the font has: start0, end0, start1, end1, ...
         glyphs: &'a [u32],
+        /// The prose font: cp0, advance0, cp1, advance1, ... in pixels.
+        prose: &'a [u32],
+        /// Pixels a bold prose character is wider by.
+        prose_bold: i32,
     },
     /// Sent at start and every minute.
     Status { battery: u8, charging: bool },
