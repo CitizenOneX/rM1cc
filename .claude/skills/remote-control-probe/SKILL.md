@@ -28,10 +28,14 @@ needs the host's packages (`npm ci` in `host/`).
   prompts, answer permission requests and archive **only in a test session
   you started**. In one of theirs, `rc.mjs kinds` (no text) is the limit
   unless they ask for more, and say afterwards what you read.
-- **Do not label prompts as another client.** Web and phone prompts carry
-  `client_platform` (`web_claude_ai`, `android`). Ours carry none. Adding
-  one of those values would be claiming to be that app: leave it to the
-  user to decide.
+- **Do not try to pass as one of Claude's apps.** The service classes each
+  event's sender (`sender_class`: `person_app`, `person_relayed`, ...) from
+  the app that sent it and, where enforced, a device signature. When the
+  host joins as a client, its prompts are not a person's, so the worker
+  presents them as "another Claude session". Do not set `client_platform`,
+  headers or anything else to values the apps use to change that. Where
+  the host is the worker (`host/src/worker.ts`) the user decided that every
+  client signed in as them counts as them.
 
 ## A test session
 
@@ -133,6 +137,19 @@ The same stream, with the worker in a container at Anthropic
   sent. Not looked into.
 - A test cloud session is the user's plan usage and shows on their
   claude.ai list: ask first, keep prompts tiny, archive it after.
+
+## The host as worker
+
+`@anthropic-ai/claude-agent-sdk/bridge` (alpha): `createCodeSession(api,
+token, title, timeout, tags, git, cwd)` makes a Remote Control session,
+`fetchRemoteCredentials(id, ...)` registers as its worker (no trusted-device
+token was needed on this account), `attachBridgeSession({...})` connects.
+`onInboundMessage` gets prompts with the sender class already stripped.
+Test it from the console: start the host in a scratch folder with
+`remoteControlAtStartup` on, read the `[remote control: ...]` line, then
+`rc.mjs watch <cse id> --web "..."`. `watch` never answers permission
+requests; to test a client answering, write a small client whose
+`canUseTool` allows. Archive the session afterwards (`rc.mjs archive`).
 
 ## Not yet tried
 

@@ -177,6 +177,30 @@ events to the rest of the host.
   `/v1/environment_providers`) and passing the note about the tablet as
   `append_system_prompt`. Nothing on the Mac records them, so their earlier
   messages are not shown.
+- **Sessions run here, with Remote Control** (`host/src/worker.ts`). When
+  Claude Code's `remoteControlAtStartup` setting is on, the host also
+  becomes the Remote Control worker of each session it runs, through the
+  Agent SDK's worker interface (`@anthropic-ai/claude-agent-sdk/bridge`,
+  marked alpha). It passes everything the session says to the other
+  clients, passes their prompts into the session, asks them permission
+  questions alongside the tablet (the first answer counts, the others are
+  withdrawn), and takes their interrupt, mode and rename requests. The
+  Remote Control id of each session is kept in `~/.config/rm1cc/remote-ids`,
+  so picking a session up again reconnects to the same one (`--continue`
+  in the terminal starts a new one).
+- **Who a prompt is from.** The service classes the sender of each event,
+  and a worker run by Claude Code treats a prompt as the user's own only
+  when that class is a person using one of Claude's apps. So when the host
+  *joins* a session as a client, its prompts are presented to Claude as
+  another session's; the host does not try to pass as one of the apps.
+  When the host *is* the worker, it decides: tablet input is the user's,
+  and so is every prompt from a client signed in with the same login,
+  since that is the user in another window. The worker interface hands
+  over the message without its sender class, so the host cannot tell
+  claude.ai from another program signed in as the user; only a message
+  relayed by another Claude session (`isSynthetic`, `inbound_origin`) is
+  marked, and is passed on as relayed. Messages whose device signature
+  fails a policy the service enforces are dropped by the SDK first.
 - **This is not a documented interface.** The endpoints
   (`/v1/code/sessions/{id}/events` and `.../events/stream` on
   `api.anthropic.com`) are the ones Claude's own apps use. A Claude Code or

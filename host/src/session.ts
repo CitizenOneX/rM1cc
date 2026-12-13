@@ -8,6 +8,7 @@
 import { randomUUID } from "node:crypto";
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import { attach, lastSeen, standing, storedAt } from "./shared.ts";
+import { RemoteWorker } from "./worker.ts";
 import type {
   ApiKeySource,
   CanUseTool,
@@ -43,7 +44,7 @@ export type PermissionRequest = {
 
 export type SessionEvents = {
   /** Session is up. `credential` is the SDK's reported credential source. */
-  onReady(info: { model: string; credential: string; permissionMode: string; cwd: string; sessionId: string; slashCommands: string[] }): void;
+  onReady(info: { model: string; credential: string; permissionMode: string; cwd: string; sessionId: string; slashCommands: string[]; remoteId?: string }): void;
   /** A piece of assistant text as it is generated. */
   onText(delta: string): void;
   /** Claude started a tool call (before any permission decision). */
@@ -54,6 +55,10 @@ export type SessionEvents = {
   onMode?(mode: string): void;
   /** Shared sessions: the link to the session was lost and is being made again, or could not be. */
   onLink?(state: "lost" | "back" | "gone", why: string): void;
+  /** Remote Control for a session run here: connected, lost and back, or not available. */
+  onRemote?(state: "on" | "lost" | "back" | "off", detail: string): void;
+  /** Remote Control: another client renamed the session. */
+  onRename?(title: string): void;
   /** The turn finished. */
   onTurnEnd(info: { ok: boolean; detail: string; durationMs: number }): void;
   /** Ask the user about a tool call or an AskUserQuestion. */
@@ -83,6 +88,12 @@ export type SessionOptions = {
    * running it here: another process on this Mac runs its turns.
    */
   shared?: string;
+  /**
+   * Run here, and connect to Remote Control as the session's worker, so
+   * claude.ai and the phone can follow and write to it. `id`: its Remote
+   * Control session from an earlier run, to carry on in.
+   */
+  remote?: { title: string; id?: string };
   events: SessionEvents;
 };
 
@@ -103,9 +114,17 @@ export class Session {
   #mine = new Set<string>();
   /** Shared: events stored before this are history, which is shown from the local transcript. */
   #since = Date.now();
+  /** Remote Control, when this session runs here and is connected to it. */
+  #remote: RemoteWorker | null = null;
+  #remoteOpts: { title: string; id?: string } | null;
+  #cwd: string;
+  /** Permission requests the other Remote Control clients were asked about, by request id. */
+  #remoteAsks = new Map<string, (r: PermissionResult) => void>();
 
   constructor(opts: SessionOptions) {
     this.#events = opts.events;
+    this.#remoteOpts = opts.shared ? null : (opts.remote ?? null);
+    this.#cwd = opts.cwd;
 
     const env: Record<string, string | undefined> = { ...process.env };
     for (const name of STRIPPED_ENV) delete env[name];
@@ -121,15 +140,29 @@ export class Session {
       // so directly; the call's result arriving (or the turn ending) does.
       const answered = new AbortController();
       this.#asking.set(o.toolUseID, answered);
+      const alwaysRules = o.suppressAlwaysAllowRule ? [] : (o.suggestions ?? []);
+      // With Remote Control, the other clients are asked too; the first answer counts.
+      const remote = this.#remote;
+      const requestId = randomUUID();
+      const elsewhere = remote
+        ? new Promise<PermissionResult>((resolve) => {
+            this.#remoteAsks.set(requestId, (r) => {
+              answered.abort(); // withdraw it here
+              resolve(r.behavior === "allow" && !r.updatedInput ? { ...r, updatedInput: input } : r);
+            });
+            remote.ask(requestId, toolName, o.toolUseID, input, alwaysRules);
+          })
+        : null;
       try {
-        return await this.#events.requestPermission({
-          toolName,
-          input,
-          alwaysRules: o.suppressAlwaysAllowRule ? [] : (o.suggestions ?? []),
-          signal: AbortSignal.any([o.signal, answered.signal]),
-        });
+        const here = this.#events.requestPermission({ toolName, input, alwaysRules, signal: AbortSignal.any([o.signal, answered.signal]) });
+        return await (elsewhere ? Promise.race([here, elsewhere]) : here);
       } finally {
         this.#asking.delete(o.toolUseID);
+        if (remote) {
+          // Answered here, or the call was withdrawn: the other clients need not answer.
+          if (this.#remoteAsks.delete(requestId)) remote.withdraw(requestId);
+          remote.state("running");
+        }
       }
     };
 
@@ -175,6 +208,10 @@ export class Session {
       },
       parent_tool_use_id: null,
     });
+    // The other Remote Control clients see what was written here.
+    const sent = this.#queue[this.#queue.length - 1]!;
+    this.#remote?.write(sent);
+    this.#remote?.state("running");
     this.#wake?.();
   }
 
@@ -222,7 +259,14 @@ export class Session {
 
   /** Pump the SDK's message stream until the session ends. */
   async run(): Promise<void> {
-    if (!this.#shared) return this.#pump();
+    if (!this.#shared) {
+      await this.#connectRemote();
+      try {
+        return await this.#pump();
+      } finally {
+        await this.#remote?.close();
+      }
+    }
     // Join after the newest event: the history is shown from the local
     // transcript, and the settings come from the latest turn's start.
     const now = await standing(this.#shared);
@@ -257,6 +301,48 @@ export class Session {
     }
   }
 
+  /** Connect this session to Remote Control as its worker, if asked to. Without it, the session still runs. */
+  async #connectRemote(): Promise<void> {
+    const want = this.#remoteOpts;
+    if (!want || this.#closed) return;
+    try {
+      this.#remote = await RemoteWorker.start(
+        want.title,
+        this.#cwd,
+        {
+          onPrompt: (msg) => {
+            // Another client, signed in as the user: the user's prompt, run here.
+            this.#queue.push(msg);
+            this.#began = Date.now();
+            const content = msg.message.content;
+            const blocks = typeof content === "string" ? [{ type: "text" as const, text: content }] : content;
+            const text = blocks.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("\n");
+            this.#events.onUser?.(text, blocks.filter((b) => b.type === "image").length);
+            this.#remote?.state("running");
+            this.#wake?.();
+          },
+          onAnswer: (requestId, result) => {
+            const settle = this.#remoteAsks.get(requestId);
+            if (!settle) return;
+            this.#remoteAsks.delete(requestId);
+            settle(result);
+          },
+          onInterrupt: () => void this.interrupt(),
+          onMode: (mode) => {
+            void this.setPermissionMode(mode).catch(() => {});
+            this.#events.onMode?.(mode);
+          },
+          onRename: (title) => this.#events.onRename?.(title),
+          onLink: (state, why) => this.#events.onRemote?.(state === "gone" ? "off" : state, why),
+        },
+        want.id,
+      );
+      this.#events.onRemote?.("on", this.#remote.id);
+    } catch (e) {
+      this.#events.onRemote?.("off", e instanceof Error ? e.message : String(e));
+    }
+  }
+
   /** The start of a turn: who is signed in, and the session's settings. */
   #init(msg: SDKSystemMessage): void {
     if (API_KEY_SOURCES.has(msg.apiKeySource)) {
@@ -278,12 +364,18 @@ export class Session {
       cwd: msg.cwd,
       sessionId: msg.session_id,
       slashCommands: msg.slash_commands ?? [],
+      ...(this.#remote ? { remoteId: this.#remote.id } : {}),
     });
   }
 
   async #pump(): Promise<void> {
     const q = this.#query;
     for await (const msg of q) {
+      // With Remote Control, the other clients see everything the session says.
+      if (this.#remote) {
+        this.#remote.write(msg);
+        if (msg.type === "result") this.#remote.state("idle");
+      }
       // Joining a shared session replays what it holds. That is history:
       // only the newest state is taken from it, and nothing is shown.
       if (this.#shared !== null && (storedAt(q, msg) ?? Infinity) < this.#since) {
