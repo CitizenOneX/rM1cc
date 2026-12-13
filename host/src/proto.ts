@@ -69,7 +69,7 @@ export type InkArea = { row: number; h: number; mode: "graffiti" | "draw" };
  * `sub`: a second, smaller line; the key is then a list entry in the prose font, and the tablet cuts both lines to fit.
  */
 /** `icon`: a picture the tablet draws in place of the label: "pen" (free writing and drawing), "strokes" (a pen with a letter stroke: one character per stroke), "backspace", "shift". */
-export type SoftKey = { id: string; label: string; col: number; row: number; w: number; h: number; left?: boolean; sub?: string; icon?: string };
+export type SoftKey = { id: string; label: string; col: number; row: number; w: number; h: number; left?: boolean; sub?: string; icon?: string; on?: boolean };
 
 /** New contents for one row: runs, a rule, a strip of a picture, or (with none) blank. */
 export type PatchRow = { row: number; line?: Line; rule?: boolean; bits?: Bits };

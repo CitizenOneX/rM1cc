@@ -14,7 +14,8 @@ import type { Tablet } from "./tablet.ts";
 export type SoftKeyId = "esc" | "menu";
 /** `left`: a list entry, label at the left. `sub`: a smaller second line under it. `heading`: not a key, a line of text between keys (stack layout). */
 /** `heading`: text, not a key, with a blank row above. `gap`: one blank row and nothing else. */
-export type Choice = { id: string; label: string; left?: boolean; sub?: string; heading?: boolean; gap?: boolean };
+/** `beside`: on the same row as the choice before it, the row shared by label length. `on`: drawn selected (inverted), as the one in a set that is in force. */
+export type Choice = { id: string; label: string; left?: boolean; sub?: string; heading?: boolean; gap?: boolean; beside?: boolean; on?: boolean };
 export type Prompt = {
   title: string;
   body: string;
@@ -270,7 +271,7 @@ export function layoutPanel(
   }
   const n = spec.choices.length;
   // A heading has a blank row above it, so what follows reads as a separate block.
-  const stackH = (c: Choice) => (c.gap ? 1 : c.heading ? 2 : STACK_KEY_H);
+  const stackH = (c: Choice) => (c.beside ? 0 : c.gap ? 1 : c.heading ? 2 : STACK_KEY_H);
   const keyRows = spec.layout === "row" ? ROW_KEY_H : spec.choices.reduce((sum, c) => sum + stackH(c), 0);
   // Rule, title, body, keys. Keep at least a third of the screen for the transcript.
   const maxBody = Math.max(1, Math.floor((rows * 2) / 3) - SOFT_ROWS - 2 - keyRows);
@@ -302,7 +303,18 @@ export function layoutPanel(
       const row = keysTop + spec.choices.slice(0, i).reduce((sum, p) => sum + stackH(p), 0);
       if (c.gap) return;
       if (c.heading) blocks.push({ k: "text", col: 0, row: row + 1, lines: [[{ s: c.label, b: true, ...prose }]] });
-      else keys.push({ id, label: c.label, col: 0, row, w: cols, h: STACK_KEY_H, ...(c.left ? { left: true } : {}), ...(c.sub !== undefined ? { sub: c.sub } : {}) });
+      else {
+        // The choices sharing this row: each gets its label's width, and the rest of the row is shared out.
+        let a = i;
+        while (spec.choices[a]!.beside && a > 0) a--;
+        let b = i + 1;
+        while (spec.choices[b]?.beside) b++;
+        const group = spec.choices.slice(a, b);
+        const spare = cols - group.reduce((sum, g) => sum + [...g.label].length, 0);
+        const edge = (k: number) => group.slice(0, k).reduce((sum, g) => sum + [...g.label].length, 0) + Math.floor((spare * k) / group.length);
+        const [col, end] = [edge(i - a), edge(i - a + 1)];
+        keys.push({ id, label: c.label, col, row: row - (c.beside ? STACK_KEY_H : 0), w: end - col, h: STACK_KEY_H, ...(c.left ? { left: true } : {}), ...(c.sub !== undefined ? { sub: c.sub } : {}), ...(c.on ? { on: true } : {}) });
+      }
     }
   });
   return { top_row: top, blocks, keys };

@@ -246,9 +246,9 @@ const modeName = (m: PermissionMode = mode) => MODE_NAMES[m] ?? m;
 /** Sessions start in Auto, as Claude Code does elsewhere here; RM1CC_MODE=default (or another mode) overrides. */
 const START_MODE = (process.env.RM1CC_MODE as PermissionMode | undefined) ?? "auto";
 let mode: PermissionMode = START_MODE;
-function setMode(next: PermissionMode): void {
-  if (!live) return;
-  void session.setPermissionMode(next).then(
+function setMode(next: PermissionMode): Promise<void> {
+  if (!live) return Promise.resolve();
+  return session.setPermissionMode(next).then(
     () => {
       mode = next;
       view?.invalidate();
@@ -495,7 +495,8 @@ async function menu(): Promise<void> {
             { id: "rename", label: "Name this session" },
             { id: "list", label: "Back to the session list" },
             { id: "", label: "Permission mode", heading: true },
-            ...MODES.map((m) => ({ id: `mode:${m}`, label: m === mode ? `${modeName(m)} (in use)` : modeName(m) })),
+            // One row, the mode in force shown selected. Choosing another leaves the menu open.
+            ...MODES.map((m, i) => ({ id: `mode:${m}`, label: modeName(m), beside: i > 0, on: m === mode })),
           ]
         : []),
       { id: "", label: "", gap: true },
@@ -507,7 +508,10 @@ async function menu(): Promise<void> {
   else if (choice === "prompts") await earlierPrompts();
   else if (choice === "rename") await renameFlow();
   else if (choice === "list") await backToList();
-  else if (choice?.startsWith("mode:")) setMode(choice.slice(5) as PermissionMode);
+  else if (choice?.startsWith("mode:")) {
+    await setMode(choice.slice(5) as PermissionMode);
+    if (!panel.promptOpen && !panel.writing) await menu();
+  }
 }
 /** Prompts sent whose turns have not ended: one sent mid-turn runs as a turn of its own. */
 let outstanding = 0;
@@ -811,7 +815,7 @@ function handleLine(text: string, images: Buffer[] = []): void {
   if (text === "/stop") return void interrupt();
   if (text === "/tablet") return startTablet();
   if (text.startsWith("/mode ")) {
-    return setMode(text.slice(6).trim() as PermissionMode);
+    return void setMode(text.slice(6).trim() as PermissionMode);
   }
   if (text === "/sessions" || text === "/list") return void backToList();
   if (text === "/rename") return void renameFlow();

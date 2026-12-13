@@ -37,6 +37,9 @@ test("soft keys fill the bottom rows; a prompt stacks above them", () => {
   // A gap in a stack is one blank row; a heading is a blank row and a line of text.
   const menu = { title: "Display", body: "", layout: "stack" as const, choices: [{ id: "a", label: "A" }, { id: "", label: "Modes", heading: true }, { id: "b", label: "B" }, { id: "", label: "", gap: true }, { id: "c", label: "Close" }] };
   assert.deepEqual(layoutPanel(48, 29, "idle", { spec: menu, seq: 1 }).keys.slice(2).map((k) => [k.id, k.row]), [["p1:a", 18], ["p1:b", 22], ["p1:c", 25]]);
+  // Choices marked `beside` share one row, split by label length, and take no rows of their own.
+  const radio = { title: "", body: "", layout: "stack" as const, choices: [{ id: "a", label: "Auto", on: true }, { id: "m", label: "Manual", beside: true }, { id: "e", label: "Accept edits", beside: true }, { id: "p", label: "Plan", beside: true }, { id: "c", label: "Close" }] };
+  assert.deepEqual(layoutPanel(48, 29, "idle", { spec: radio, seq: 1 }).keys.slice(2).map((k) => [k.id, k.row, k.col, k.w, k.on ?? false]), [["p1:a", 23, 0, 9, true], ["p1:m", 23, 9, 12, false], ["p1:e", 23, 21, 17, false], ["p1:p", 23, 38, 10, false], ["p1:c", 25, 0, 48, false]]);
   // Before there is a session (the start list), there are no keys to tap.
   assert.deepEqual(layoutPanel(48, 29, "none", null).keys, []);
   // Stop appears while Claude works, and Input stays where it was.

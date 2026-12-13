@@ -220,6 +220,9 @@ pub struct SoftKey {
     /// this renderer does not know falls back to the label.
     #[serde(default)]
     pub icon: Option<String>,
+    /// The one of a set that is in force: drawn inverted.
+    #[serde(default)]
+    pub on: bool,
 }
 
 /// New contents for one row of the content grid: runs of text, a rule, a

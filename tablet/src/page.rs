@@ -241,6 +241,8 @@ fn draw_icon<S: Surface>(s: &mut S, name: &str, r: Rect, k: i32, colour: u16) ->
 pub fn draw_key<S: Surface>(s: &mut S, t: &mut TextRenderer, key: &SoftKey, pressed: bool) {
     let g = Grid::for_renderer(t);
     let r = key_rect(&g, key);
+    // A selected key is black at rest, and turns white under the finger.
+    let pressed = pressed != key.on;
     let (gap, border) = (5, 4);
     let outer = Rect::new(r.x + gap, r.y + gap, r.w - 2 * gap, r.h - 2 * gap);
     s.fill(r, WHITE);
@@ -360,7 +362,7 @@ mod tests {
     fn keys_draw_inside_their_rect_and_invert_when_pressed() {
         let mut t = TextRenderer::new(28);
         let g = Grid::for_renderer(&t);
-        let key = SoftKey { id: "a".into(), label: "Deny".into(), col: 32, row: 24, w: 16, h: 3, left: false, sub: None, icon: None };
+        let key = SoftKey { id: "a".into(), label: "Deny".into(), col: 32, row: 24, w: 16, h: 3, left: false, sub: None, icon: None, on: false };
         let r = key_rect(&g, &key);
         assert_eq!((r.w, r.h), (16 * 28, 3 * 60));
         let count = |s: &MemSurface| {
