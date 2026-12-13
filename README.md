@@ -139,6 +139,21 @@ cd host && npm install           # once
 Tests: `cd host && npm test`, and in `tablet/`:
 `cargo test --lib --target "$(rustc -vV | sed -n 's/host: //p')"`.
 
+### Trying a branch before it is merged
+
+Sessions started from the tablet run the `main` checkout. To try a branch
+on the tablet first:
+
+```
+tools/use-checkout.sh ../my-branch   # the tablet now runs that worktree
+tools/use-checkout.sh --main         # after merging: update main and use it
+tools/use-checkout.sh                # which checkout is in use
+```
+
+It installs the host's packages if needed, and builds and installs the
+tablet program when the checkout's differs from the one on the tablet. It
+refuses while a session is open on the tablet.
+
 Useful when something looks wrong:
 
 - `RM1CC_TRACE=1 ./rm1cc` prints every message between Mac and tablet.
