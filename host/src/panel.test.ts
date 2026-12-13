@@ -104,7 +104,6 @@ test("strokes become text: shift, caps lock, backspace, tap for a full stop", ()
   const feed = (...names: string[]) => names.forEach((n) => (d = applyGlyph(d, n)));
   feed("shift", "h", "i", "space", "?", "x", "back", "shift", "shift", "a", "b", "shift", "c", "tap", "7");
   assert.equal(d.text, "Hi ABc.7");
-  assert.equal(applyGlyph(d, "enter").submit, true);
   assert.equal(applyGlyph({ text: "é", shift: 0 }, "back").text, "");
 });
 
@@ -117,7 +116,7 @@ test("the writing panel: keys under the box, symbols replace the box", () => {
   const abc = layoutWriter(48, 29, { mode: "abc", draft: { text: "", shift: 1 }, strokes: 0 });
   assert.deepEqual(abc.ink, { row: 20, h: 7, mode: "graffiti" });
   assert.equal(abc.top_row, 16);
-  assert.deepEqual(abc.keys.map((k) => k.id), ["w:close", "w:sym", "w:draw", "w:help", "w:back", "w:space", "w:send"]);
+  assert.deepEqual(abc.keys.map((k) => k.id), ["w:close", "w:sym", "w:draw", "w:help", "w:fix", "w:back", "w:space", "w:send"]);
   const header = abc.blocks[1]!;
   assert.ok(header.k === "text" && header.lines[0]![0]!.s.endsWith("Abc") && header.lines[0]![0]!.s.startsWith("letters"));
 
@@ -171,4 +170,100 @@ test("strokes become a cropped PNG", () => {
   const at = (x: number, y: number) => raw[y * (w + 1) + 1 + x];
   assert.equal(at(74, 74), 0); // where the strokes cross
   assert.equal(at(5, 5), 255);
+});
+
+test("Fix: the last stroke is corrected and taught", () => {
+  const t = fake();
+  new Panel(t, { onSoftKey: () => {}, onCovered: () => {}, onSubmit: () => {} });
+  t.hello();
+  const say = (m: object) => t.emit("message", m);
+  const lastPanel = () => t.sent.filter((m) => m.t === "panel").at(-1) as Extract<HostMsg, { t: "panel" }>;
+  say({ t: "tap", key: "write" });
+  say({ t: "tap", key: "w:fix" }); // nothing to fix yet
+  assert.equal(lastPanel().keys.some((k) => k.id === "f:a"), false);
+  for (const name of ["shift", "h", "u"]) say({ t: "glyph", name }); // "u" was meant to be "v"
+  say({ t: "tap", key: "w:fix" });
+  assert.equal(lastPanel().keys.filter((k) => k.id.startsWith("f:")).length, 36);
+  say({ t: "tap", key: "f:v" });
+  assert.deepEqual(t.sent.at(-2), { t: "learn", name: "v" });
+  const header = lastPanel().blocks[1]!;
+  assert.ok(header.k === "text");
+  assert.match(header.lines[0]![0]!.s, /learned v/);
+  assert.equal(header.lines[1]![0]!.s, "> Hv▌");
+  // An unread stroke types nothing, says so, and can be fixed too.
+  say({ t: "glyph", name: "?" });
+  const rows = t.sent.at(-1)!;
+  assert.ok(rows.t === "panel_rows");
+  assert.match(rows.rows[0]!.line![0]!.s, /not read/);
+  say({ t: "tap", key: "w:fix" });
+  say({ t: "tap", key: "f:7" });
+  const after = lastPanel().blocks[1]!;
+  assert.ok(after.k === "text" && after.lines[1]![0]!.s === "> Hv7▌");
+});
+
+test("compose: a written answer, with the prompt being drafted put aside", async () => {
+  const t = fake();
+  const sent: string[] = [];
+  const panel = new Panel(t, { onSoftKey: () => {}, onCovered: () => {}, onSubmit: (text) => sent.push(text) });
+  t.hello();
+  const say = (m: object) => t.emit("message", m);
+  say({ t: "tap", key: "write" });
+  say({ t: "glyph", name: "x" }); // a prompt in progress
+  say({ t: "tap", key: "w:close" });
+
+  const answer = panel.compose("your answer");
+  say({ t: "tap", key: "w:send" }); // nothing written: ignored
+  for (const name of ["o", "k"]) say({ t: "glyph", name });
+  say({ t: "tap", key: "w:send" });
+  assert.equal(await answer, "ok");
+  assert.deepEqual(sent, []); // it was an answer, not a prompt
+
+  const closed = panel.compose("your answer");
+  say({ t: "tap", key: "w:close" });
+  assert.equal(await closed, null);
+
+  say({ t: "tap", key: "write" }); // the draft is still there
+  say({ t: "tap", key: "w:send" });
+  assert.deepEqual(sent, ["x"]);
+});
+
+test("Fix is only offered for the stroke that last changed the text", async () => {
+  const t = fake();
+  const p = new Panel(t, { onSoftKey: () => {}, onCovered: () => {}, onSubmit: () => {} });
+  t.hello();
+  const say = (m: object) => t.emit("message", m);
+  const lastPanel = () => t.sent.filter((m) => m.t === "panel").at(-1) as Extract<HostMsg, { t: "panel" }>;
+  const offered = () => lastPanel().keys.some((k) => k.id === "f:a");
+  say({ t: "tap", key: "write" });
+  say({ t: "glyph", name: "h" });
+  say({ t: "tap", key: "w:space" }); // a key edit after the stroke
+  say({ t: "tap", key: "w:fix" });
+  assert.equal(offered(), false);
+  // A stroke in the draft is not "the last stroke" of an answer being composed.
+  say({ t: "glyph", name: "i" });
+  const answer = p.compose("your answer");
+  say({ t: "tap", key: "w:fix" });
+  assert.equal(offered(), false);
+  say({ t: "tap", key: "w:close" });
+  assert.equal(await answer, null);
+});
+
+test("a prompt: Write and Home wait, and a withdrawn request is not shown", async () => {
+  const t = fake();
+  const p = new Panel(t, { onSoftKey: () => {}, onCovered: () => {}, onSubmit: () => {} });
+  t.hello();
+  const spec = { title: "Allow Bash?", body: "$ ls", layout: "row" as const, choices: [{ id: "1", label: "Allow" }] };
+  const gone = new AbortController();
+  gone.abort();
+  const before = t.sent.length;
+  assert.equal(await p.choose(spec, gone.signal), null);
+  assert.equal(await p.compose("why not", gone.signal), null);
+  assert.equal(t.sent.length, before);
+  assert.equal(p.promptOpen, false);
+  const pick = p.choose(spec);
+  t.emit("message", { t: "tap", key: "write" });
+  t.emit("message", { t: "key", key: "home" });
+  assert.equal(p.writing, false);
+  p.dismiss();
+  assert.equal(await pick, null);
 });

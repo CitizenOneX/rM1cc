@@ -41,6 +41,8 @@ export type HostMsg =
   | { t: "panel_rows"; rows: PatchRow[] }
   /** Act on the drawing the tablet holds; `fetch` is answered with `strokes`. */
   | { t: "ink"; op: "undo" | "clear" | "fetch" }
+  /** The last handwritten stroke was meant to be `name`: remember it. Answered with `learned`. */
+  | { t: "learn"; name: string }
   | { t: "bye"; reason?: string };
 
 /** A writing area, `h` rows tall and full width: strokes are read as characters, or kept as a drawing. */
@@ -73,9 +75,10 @@ export type TabletMsg =
   | { t: "key"; key: "left" | "right" | "home" }
   /** A soft key was tapped. */
   | { t: "tap"; key: string }
-  /** A handwritten stroke: a character, "space", "back", "enter", "shift", "tap", or "?" (not recognised). */
+  /** A handwritten stroke: a character, "space", "back", "shift", "tap", or "?" (not recognised). */
   | { t: "glyph"; name: string }
   /** The drawing now has this many strokes. */
+  | { t: "learned"; name: string; ok: boolean }
   | { t: "ink"; strokes: number }
   /** The drawing: each stroke is x0,y0,x1,y1,... within a w x h area. */
   | { t: "strokes"; w: number; h: number; strokes: number[][] }

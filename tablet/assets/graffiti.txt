@@ -2,7 +2,7 @@
 #
 #   <name> <set> <x,y> <x,y> ...
 #
-# name  a character, or one of: space back enter shift
+# name  a character, or one of: space back shift
 # set   L = letters area, D = digits area, * = both
 # x,y   the stroke, in order, in a unit box: x to the right, y DOWN.
 #       The first point is where the pen starts. Points are joined by a
@@ -53,5 +53,4 @@ z L 0,0 1,0! 0,1! 1,1
 
 space * 0,.5 1,.5
 back  * 1,.5 0,.5
-enter * 1,0 0,1
 shift L .5,1 .5,0

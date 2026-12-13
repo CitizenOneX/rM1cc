@@ -13,6 +13,10 @@
 BIN="$1"; shift
 DIR=/home/root/rm1cc
 [ -x "$DIR/$BIN" ] || { echo "launch: no such binary: $DIR/$BIN" >&2; exit 1; }
+# The newest launch owns the screen; an older one that is being ended must
+# not bring xochitl back underneath it (see the last lines).
+OWNER=/run/rm1cc.owner
+echo $$ > "$OWNER"
 # Only one of our binaries may own the screen. If an earlier session is
 # still running (for example its host was left open), end it first. Its
 # ExecStopPost queues a xochitl start, which the stop below then undoes.
@@ -28,6 +32,10 @@ systemd-run --unit=rm1cc --pipe --wait --collect --quiet \
     "$DIR/$BIN" "$@"
 RC=$?
 [ $RC -eq 0 ] || echo "launch: $BIN ended with status $RC (see: journalctl -u rm1cc)" >&2
-# Belt and braces: if the unit never started, ExecStopPost never ran.
-systemctl is-active --quiet xochitl || { systemctl reset-failed xochitl; systemctl start xochitl; }
+# Belt and braces: if the unit never started, ExecStopPost never ran. Not
+# when a newer launch has taken over: it has just stopped xochitl on purpose.
+if [ "$(cat "$OWNER" 2>/dev/null)" = "$$" ]; then
+    rm -f "$OWNER"
+    systemctl is-active --quiet xochitl || { systemctl reset-failed xochitl; systemctl start xochitl; }
+fi
 exit $RC

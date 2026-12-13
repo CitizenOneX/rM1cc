@@ -60,12 +60,17 @@ fn waiter_thread(waiter: Waiter, rx: mpsc::Receiver<Pending>) {
     }
 }
 
+/// Where taught strokes are kept on the tablet.
+const USER_TEMPLATES: &str = "/home/root/rm1cc/graffiti-user.txt";
+
 /// Ink updates are sent to the panel at most this often while the pen moves.
 const INK_FLUSH: Duration = Duration::from_millis(16);
 
 /// A press held longer than this is dropped without a tap: the way out of
 /// a key touched by mistake.
 const PRESS_CANCEL: Duration = Duration::from_millis(1500);
+/// A finger touching the keys this soon after the pen wrote is taken for the writing hand.
+const PALM_GUARD: Duration = Duration::from_millis(400);
 
 fn send(msg: &TabletMsg) {
     // If the host has gone, the stdin reader reports it; nothing to do here.
@@ -360,10 +365,28 @@ fn run(cell_w: i32) -> io::Result<&'static str> {
     let waiter = fb.waiter()?;
     std::thread::spawn(move || waiter_thread(waiter, pending_rx));
 
-    let recogniser = Recogniser::builtin();
+    let mut recogniser = Recogniser::builtin();
+    // Strokes the user has taught it (the Fix key), kept across runs.
+    match std::fs::read_to_string(USER_TEMPLATES) {
+        Ok(text) => {
+            // Line by line, so one damaged line does not lose the rest.
+            let text: &'static str = Box::leak(text.into_boxed_str());
+            for (n, line) in text.lines().enumerate() {
+                if let Err(e) = recogniser.add(line) {
+                    send(&TabletMsg::Log { msg: format!("{USER_TEMPLATES} line {} ignored: {e}", n + 1) });
+                }
+            }
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => send(&TabletMsg::Log { msg: format!("{USER_TEMPLATES}: {e}") }),
+    }
+    // The last stroke that was read, in case the host says what it should have been.
+    let mut last_stroke: Option<(Vec<(f32, f32)>, Zone)> = None;
     let mut panel: Option<Panel> = None;
-    // Index of the key being pressed, and when the press began.
-    let mut pressed: Option<(usize, Instant)> = None;
+    // Index of the key being pressed, when the press began, and whether the pen (not a finger) did it.
+    let mut pressed: Option<(usize, Instant, bool)> = None;
+    // When the pen last touched the writing box: a palm landing on the keys just then is not a tap.
+    let mut pen_wrote = Instant::now() - PALM_GUARD;
     // The stroke being drawn, the area not yet sent to the panel, and when
     // the last piece was sent.
     let mut stroke: Option<Vec<(i32, i32)>> = None;
@@ -478,6 +501,23 @@ fn run(cell_w: i32) -> io::Result<&'static str> {
                     }
                 }
             }
+            Event::Host(HostMsg::Learn { name }) => {
+                let line = last_stroke.take().and_then(|(points, zone)| Recogniser::template_line(&name, zone, &points));
+                let ok = line.is_some_and(|line| {
+                    use std::io::Write;
+                    let stored = std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(USER_TEMPLATES)
+                        .and_then(|mut f| writeln!(f, "{line}"));
+                    if let Err(e) = &stored {
+                        send(&TabletMsg::Log { msg: format!("could not save to {USER_TEMPLATES}: {e}") });
+                    }
+                    // Usable at once even if it could not be saved.
+                    recogniser.add(Box::leak(line.into_boxed_str())).is_ok()
+                });
+                send(&TabletMsg::Learned { name: &name, ok });
+            }
             Event::Host(HostMsg::Ink { op }) => {
                 let area = panel.as_ref().and_then(|p| p.ink).filter(|a| a.mode == InkMode::Draw);
                 match op {
@@ -486,7 +526,11 @@ fn run(cell_w: i32) -> io::Result<&'static str> {
                         // screen, otherwise to the whole screen.
                         let r = area.map_or(Rect::SCREEN, |a| ink::ink_inner(&Grid::for_renderer(&text), &a));
                         let flat: Vec<Vec<i32>> =
-                            drawing.iter().map(|s| s.iter().flat_map(|p| [p.0 - r.x, p.1 - r.y]).collect()).collect();
+                            drawing
+                                .iter()
+                                // Clamped to the box: ink dragged outside it was never shown.
+                                .map(|s| s.iter().flat_map(|p| [(p.0 - r.x).clamp(0, r.w - 1), (p.1 - r.y).clamp(0, r.h - 1)]).collect())
+                                .collect();
                         send(&TabletMsg::Strokes { w: r.w, h: r.h, strokes: &flat });
                     }
                     InkOp::Undo | InkOp::Clear => {
@@ -512,15 +556,19 @@ fn run(cell_w: i32) -> io::Result<&'static str> {
                     // Only the pen writes; a finger or palm here is ignored.
                     if is_pen {
                         stroke = Some(vec![(x, y)]);
+                        pen_wrote = Instant::now();
                         ink_dirty = ink::draw_segment(&mut fb, (x, y), (x, y), ink::ink_inner(&g, &area.unwrap()));
                         ink_flushed = Instant::now() - INK_FLUSH;
                     }
                     continue;
                 }
+                if !is_pen && (stroke.is_some() || pen_wrote.elapsed() < PALM_GUARD) {
+                    continue; // the hand that is writing, not a tap
+                }
                 let hit = panel.as_ref().and_then(|p| p.keys.iter().position(|k| inside(page::key_rect(&g, k))));
                 if let (Some(i), Some(p), None) = (hit, &panel, pressed) {
                     show_key(&mut fb, &mut text, &p.keys[i], true);
-                    pressed = Some((i, Instant::now()));
+                    pressed = Some((i, Instant::now(), is_pen));
                 }
             }
             Event::PenMove(x, y) => {
@@ -541,7 +589,13 @@ fn run(cell_w: i32) -> io::Result<&'static str> {
                 }
             }
             Event::PenUp | Event::TouchUp => {
-                if let (Some(points), Some(area), true) = (stroke.take(), panel.as_ref().and_then(|p| p.ink), matches!(event, Event::PenUp)) {
+                let is_pen = matches!(event, Event::PenUp);
+                // A finger or palm lifting must not end (or lose) the pen's stroke.
+                let finished = if is_pen { stroke.take() } else { None };
+                if is_pen && finished.is_some() {
+                    pen_wrote = Instant::now();
+                }
+                if let (Some(points), Some(area)) = (finished, panel.as_ref().and_then(|p| p.ink)) {
                     if let Some(r) = ink_dirty.take() {
                         let _ = fb.update(r, Waveform::A2, UpdateMode::Partial);
                     }
@@ -559,6 +613,7 @@ fn run(cell_w: i32) -> io::Result<&'static str> {
                         Glyph::Unknown => "?",
                     };
                     send(&TabletMsg::Glyph { name });
+                    last_stroke = Some((as_f32, zone));
                     // Rub the stroke out: just the part of the box it crossed.
                     let clip = ink::ink_inner(&g, &area);
                     let mut scratch = rm1cc::fb::NullSurface;
@@ -567,7 +622,11 @@ fn run(cell_w: i32) -> io::Result<&'static str> {
                     }
                     continue;
                 }
-                if let (Some((i, since)), Some(p)) = (pressed.take(), &panel) {
+                // Only whatever pressed a key (pen or finger) releases it.
+                if pressed.is_some_and(|(_, _, by_pen)| by_pen != is_pen) {
+                    continue;
+                }
+                if let (Some((i, since, _)), Some(p)) = (pressed.take(), &panel) {
                     if let Some(key) = p.keys.get(i) {
                         if since.elapsed() < PRESS_CANCEL {
                             send(&TabletMsg::Tap { key: &key.id });
