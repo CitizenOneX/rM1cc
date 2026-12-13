@@ -3,9 +3,12 @@
 // permission prompts and questions can be answered here or by tapping the
 // tablet, whichever comes first.
 //
-//   node src/console.ts [--tablet] [--continue] [working-directory]
+//   node src/console.ts [--tablet] [--continue] [--pick] [working-directory]
 //
 // --continue picks up the most recent conversation in that directory.
+// --pick starts with a list, here and on the tablet: recent sessions on
+// this Mac to pick up, and folders to start a new one in (theirs, plus any
+// listed one per line in ~/.config/rm1cc/folders).
 //
 // Type a prompt and press Enter. During a permission prompt, answer 1/2/3.
 // Commands: /mode <default|acceptEdits|plan>, /stop (interrupt), /tablet
@@ -19,6 +22,7 @@
 
 import * as readline from "node:readline";
 import { writeFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import type { PermissionMode, PermissionResult } from "@anthropic-ai/claude-agent-sdk";
 import { ApiKeyCredentialError, Session } from "./session.ts";
@@ -26,6 +30,7 @@ import type { PermissionRequest } from "./session.ts";
 import { Panel, SOFT_ROWS } from "./panel.ts";
 import type { Choice, Prompt } from "./panel.ts";
 import { Coverage } from "./glyphs.ts";
+import { history, starts, tilde } from "./sessions.ts";
 import { strokesToPng } from "./png.ts";
 import { Tablet } from "./tablet.ts";
 import { Transcript } from "./transcript.ts";
@@ -33,7 +38,7 @@ import { View } from "./view.ts";
 
 const argv = process.argv.slice(2);
 const useTablet = argv.includes("--tablet");
-const cwd = resolve(argv.find((a) => !a.startsWith("--")) ?? process.cwd());
+let cwd = resolve(argv.find((a) => !a.startsWith("--")) ?? process.cwd());
 const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
 
 /** When set, the next input line answers a question instead of going to Claude. */
@@ -225,6 +230,7 @@ let panel: Panel | null = null;
 const MODES: PermissionMode[] = ["default", "acceptEdits", "plan"];
 let mode: PermissionMode = "default";
 function setMode(next: PermissionMode): void {
+  if (!live) return;
   void session.setPermissionMode(next).then(
     () => {
       mode = next;
@@ -295,12 +301,83 @@ let asking: Promise<unknown> = Promise.resolve();
 /** Set when the user asked for the running turn to stop, so its ending is not reported as an error. */
 let interrupting = false;
 function interrupt(): Promise<unknown> {
+  if (!live) return Promise.resolve();
   interrupting = busy;
   return session.interrupt();
+}
+
+rl.on("line", (line) => {
+  if (pendingAnswer) {
+    const answer = pendingAnswer;
+    pendingAnswer = null;
+    answer(line);
+    return;
+  }
+  handleLine(line.trim());
+});
+
+/** False until a session has been chosen and started. */
+let live = false;
+// Ctrl+C: interrupt a running turn; when idle (or pressed twice), quit.
+let lastSigint = 0;
+rl.on("SIGINT", () => {
+  const now = Date.now();
+  if (!live) process.exit(0);
+  if (!busy || now - lastSigint < 2000) return void session.close();
+  lastSigint = now;
+  say("[interrupting; Ctrl+C again to quit]");
+  void interrupt();
+});
+rl.on("close", () => (live ? session.close() : process.exit(0)));
+
+let resume: string | undefined;
+if (argv.includes("--pick")) {
+  const chosen = await pickStart();
+  cwd = chosen.cwd;
+  resume = chosen.resume;
+  if (resume) {
+    // Show where it left off.
+    for (const m of await history(resume, cwd).catch(() => [])) {
+      if (m.role === "user") transcript.addUser(m.text);
+      else {
+        transcript.appendAssistant(m.text);
+        transcript.endAssistant();
+      }
+    }
+  }
+  tabletStatus = "ready";
+  (view as View | null)?.showLatest();
+}
+
+/** Ask, here and on the tablet, which session to pick up or where to start one. */
+async function pickStart(): Promise<{ cwd: string; resume?: string }> {
+  tabletStatus = "choose a session";
+  // The tablet's list needs its size; do not wait for ever for a tablet that is not there.
+  if (tablet) await Promise.race([tablet.hello().catch(() => {}), new Promise((r) => setTimeout(r, 20_000))]);
+  const never = new AbortController().signal;
+  for (;;) {
+    const list = await starts(46);
+    say("\nPick up a session, or start a new one:");
+    list.forEach((e, i) => say(`  ${i + 1}. ${e.resume ? e.label : `+ new in ${tilde(e.cwd)}`}`));
+    const choices: Choice[] = list.map((e, i) => ({ id: String(i + 1), label: e.label }));
+    const answer = await askBoth(
+      "number, or a folder for a new session> ",
+      { title: "Start", body: "Pick up a session (>) or start a new one (+).", choices, layout: "stack" },
+      never,
+    );
+    if (answer === null) continue; // dismissed on the tablet: ask again
+    const text = "tap" in answer ? answer.tap : answer.line.trim();
+    const entry = /^\d+$/.test(text) ? list[Number(text) - 1] : undefined;
+    if (entry) return { cwd: entry.cwd, resume: entry.resume };
+    const folder = resolve(text.replace(/^~(?=$|\/)/, process.env.HOME ?? "~"));
+    if (text !== "" && existsSync(folder)) return { cwd: folder };
+    say(`[not a number on the list or a folder that exists: ${text}]`);
+  }
 }
 const session = new Session({
   cwd,
   continueLast: argv.includes("--continue"),
+  resume,
   events: {
     onReady: (i) => {
       mode = i.permissionMode as PermissionMode;
@@ -352,19 +429,10 @@ const session = new Session({
   },
 });
 
-rl.on("line", (line) => {
-  if (pendingAnswer) {
-    const answer = pendingAnswer;
-    pendingAnswer = null;
-    answer(line);
-    return;
-  }
-  handleLine(line.trim());
-});
-
 /** A prompt or command, typed on the Mac or written on the tablet. */
 function handleLine(text: string, images: Buffer[] = []): void {
   if (text === "" && images.length === 0) return;
+  if (!live) return text === "/quit" || text === "/exit" ? process.exit(0) : say("[choose a session first]");
   if (text === "/quit" || text === "/exit") return void session.close();
   if (text === "/stop") return void interrupt();
   if (text === "/tablet") return startTablet();
@@ -379,17 +447,7 @@ function handleLine(text: string, images: Buffer[] = []): void {
   view?.showLatest();
   session.send(text, images);
 }
-// Ctrl+C: interrupt a running turn; when idle (or pressed twice), quit.
-let lastSigint = 0;
-rl.on("SIGINT", () => {
-  const now = Date.now();
-  if (!busy || now - lastSigint < 2000) return void session.close();
-  lastSigint = now;
-  say("[interrupting; Ctrl+C again to quit]");
-  void interrupt();
-});
-rl.on("close", () => session.close());
-
+live = true;
 say(`rm1cc console. cwd=${cwd}. Type a prompt; /quit or Ctrl+C to exit.`);
 try {
   await session.run();
