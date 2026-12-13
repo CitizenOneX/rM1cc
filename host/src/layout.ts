@@ -294,7 +294,11 @@ export function transcriptRows(items: Item[], width: number, m: Measure = Measur
     if (item.role === "user") {
       const first = [text("❯ ", { b: true })];
       const style = m.proportional ? { b: true, p: true } : { b: true };
-      for (const line of wrap(atomsOf(item.markdown, style), width * m.cellW, first, [text("  ")], m)) rows.push({ line });
+      // A prompt can have several lines (pasted, or typed in another client).
+      const atoms = item.markdown
+        .split(/\n+/)
+        .flatMap((l, i) => [...(i > 0 ? [{ s: "\n", style }] : []), ...atomsOf(l, style)]);
+      for (const line of wrap(atoms, width * m.cellW, first, [text("  ")], m)) rows.push({ line });
     } else if (item.role === "note") {
       // Notes (tool calls and the like) are one line, cut to fit.
       const chars = clusters(plain(item.markdown.replaceAll("\n", " ")));

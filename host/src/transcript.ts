@@ -77,6 +77,11 @@ export class Transcript {
     for (const e of this.#entries) e.rows = undefined;
   }
 
+  /** Forget everything (to show a different conversation). */
+  clear(): void {
+    this.#entries = [];
+  }
+
   addUser(text: string): void {
     this.#finishOpen();
     this.#entries.push({ item: { role: "user", markdown: text }, done: true });

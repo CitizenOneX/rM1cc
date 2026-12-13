@@ -196,7 +196,8 @@ export function layoutPanel(
 
   const { spec, seq } = prompt;
   const n = spec.choices.length;
-  const stackH = (c: Choice) => (c.heading ? 1 : STACK_KEY_H);
+  // A heading has a blank row above it, so what follows reads as a separate block.
+  const stackH = (c: Choice) => (c.heading ? 2 : STACK_KEY_H);
   const keyRows = spec.layout === "row" ? ROW_KEY_H : spec.choices.reduce((sum, c) => sum + stackH(c), 0);
   // Rule, title, body, keys. Keep at least a third of the screen for the transcript.
   const maxBody = Math.max(1, Math.floor((rows * 2) / 3) - SOFT_ROWS - 2 - keyRows);
@@ -224,7 +225,7 @@ export function layoutPanel(
       keys.push({ id, label: c.label, col: i * w, row: keysTop, w: i === n - 1 ? cols - i * w : w, h: ROW_KEY_H });
     } else {
       const row = keysTop + spec.choices.slice(0, i).reduce((sum, p) => sum + stackH(p), 0);
-      if (c.heading) blocks.push({ k: "text", col: 0, row, lines: [[{ s: c.label, b: true, ...prose }]] });
+      if (c.heading) blocks.push({ k: "text", col: 0, row: row + 1, lines: [[{ s: c.label, b: true, ...prose }]] });
       else keys.push({ id, label: c.label, col: 0, row, w: cols, h: STACK_KEY_H, ...(c.left ? { left: true } : {}), ...(c.sub !== undefined ? { sub: c.sub } : {}) });
     }
   });

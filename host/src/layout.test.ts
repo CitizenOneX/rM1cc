@@ -76,3 +76,8 @@ test("prose wraps by the width of its letters; code and list markers stay on the
   const code = markdownRows("```\nab\n```", 10, m);
   assert.ok(code.every((r) => "line" in r && r.line.every((x) => !x.p)));
 });
+
+test("a prompt with several lines keeps them", () => {
+  const rows = transcriptRows([{ role: "user", markdown: "one\n\ntwo three" }], 20);
+  assert.deepEqual(rows.map((r) => ("line" in r ? r.line.map((x) => x.s).join("") : "")), ["❯ one", "  two three"]);
+});

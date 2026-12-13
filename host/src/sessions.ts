@@ -1,13 +1,22 @@
 // What the start screen offers: recent Claude Code sessions on this Mac
 // to pick up, and folders to start a new one in.
 
-import { existsSync, readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { getSessionMessages, listSessions } from "@anthropic-ai/claude-agent-sdk";
 
 /** `label` and `sub` are the two lines of the tablet's list entry; `plain` is a terminal line. */
-export type Start = { label: string; sub: string; plain: string; cwd: string; resume?: string };
+export type Start = {
+  label: string;
+  sub: string;
+  plain: string;
+  cwd: string;
+  resume?: string;
+  /** The session was started by rm1cc, so nothing else should be writing to it. */
+  ours?: boolean;
+};
 
 /** Extra folders to offer, one path per line (`~` allowed, `#` comments). */
 export const FOLDERS_FILE = join(homedir(), ".config", "rm1cc", "folders");
@@ -29,15 +38,76 @@ export function tail(path: string, width: number): string {
   return chars.length <= width ? path : `…${chars.slice(chars.length - width + 1).join("")}`;
 }
 
+const repoNames = new Map<string, string>();
+
 /**
- * The name a folder goes by. With one worktree per branch, every default
- * branch lives in a folder called "main", so that name alone says nothing:
- * the project above it does.
+ * What to call a folder: its repository, and the worktree if it is not the
+ * main one ("webapp", "webapp / fix-login"). Outside a repository, the
+ * folder's own name.
  */
 export function place(cwd: string): string {
-  const parts = cwd.split("/").filter((p) => p !== "");
-  const last = parts.at(-1) ?? "/";
-  return ["main", "master", "trunk"].includes(last) && parts.length > 1 ? parts.at(-2)! : last;
+  const known = repoNames.get(cwd);
+  if (known !== undefined) return known;
+  let name = basename(cwd) || "/";
+  try {
+    const out = execFileSync("git", ["-C", cwd, "rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel"], {
+      encoding: "utf8",
+      timeout: 2000,
+      stdio: ["ignore", "pipe", "ignore"],
+    }).split("\n");
+    name = repoPlace(out[0]!, out[1]!);
+  } catch {
+    // Not a repository (or no git): the folder name will do.
+  }
+  repoNames.set(cwd, name);
+  return name;
+}
+
+/** `place` for a repository, from git's common directory and the worktree's top folder. */
+export function repoPlace(commonDir: string, top: string): string {
+  // The common directory is REPO/.git, a bare REPO/.bare, or a bare REPO.git.
+  const base = basename(commonDir);
+  const MAIN = ["main", "master", "trunk"];
+  let repo = base.startsWith(".") ? basename(dirname(commonDir)) : base.replace(/\.git$/, "");
+  // A project kept as PROJECT/main with its worktrees beside it: the
+  // repository's folder is called "main", and the project is the one above.
+  if (MAIN.includes(repo) && base.startsWith(".")) repo = basename(dirname(dirname(commonDir)));
+  const tree = basename(top);
+  return tree === repo || MAIN.includes(tree) ? repo : `${repo} / ${tree}`;
+}
+
+/** Sessions rm1cc itself started: one id per line. */
+const OWN_FILE = join(homedir(), ".config", "rm1cc", "own-sessions");
+
+export function rememberOwn(sessionId: string): void {
+  if (ownSessions().has(sessionId)) return;
+  mkdirSync(dirname(OWN_FILE), { recursive: true });
+  appendFileSync(OWN_FILE, `${sessionId}\n`);
+}
+
+function ownSessions(): Set<string> {
+  return new Set(existsSync(OWN_FILE) ? readFileSync(OWN_FILE, "utf8").split("\n").filter((l) => l !== "") : []);
+}
+
+/** The file a session's conversation is kept in, if it can be found. */
+export function sessionFile(sessionId: string): string | null {
+  const root = join(homedir(), ".claude", "projects");
+  if (!existsSync(root)) return null;
+  for (const dir of readdirSync(root)) {
+    const file = join(root, dir, `${sessionId}.jsonl`);
+    if (existsSync(file)) return file;
+  }
+  return null;
+}
+
+/** Changes whenever the session's file does. */
+export function sessionStamp(file: string): string {
+  try {
+    const st = statSync(file);
+    return `${st.size}:${st.mtimeMs}`;
+  } catch {
+    return "gone";
+  }
 }
 
 /**
@@ -46,12 +116,14 @@ export function place(cwd: string): string {
  */
 export async function starts(maxSessions = 5, maxFolders = 5): Promise<Start[]> {
   const all = await listSessions({ limit: 40 });
+  const own = ownSessions();
   const sessions = all.filter((s) => s.cwd && existsSync(s.cwd) && !s.archived);
   const out: Start[] = sessions
     .slice(0, maxSessions)
     .map((s) => ({
       label: s.summary.replace(/\s+/g, " ").trim().slice(0, 120),
-      sub: `${place(s.cwd!)}  -  ${Date.now() - s.lastModified < 90_000 ? "just now" : `${ago(s.lastModified)} ago`}`,
+      sub: `${place(s.cwd!)}  -  ${Date.now() - s.lastModified < 90_000 ? "just now" : `${ago(s.lastModified)} ago`}${own.has(s.sessionId) ? "" : "  -  read-only"}`,
+      ours: own.has(s.sessionId),
       plain: `${s.summary.replace(/\s+/g, " ").trim().slice(0, 60)}  (${tilde(s.cwd!)}, ${ago(s.lastModified)} ago)`,
       cwd: s.cwd!,
       resume: s.sessionId,
@@ -83,7 +155,7 @@ function textOf(message: unknown): string {
 }
 
 /** The last few exchanges of a session, oldest first, for showing where it left off. */
-export async function history(sessionId: string, dir: string, last = 12): Promise<{ role: "user" | "assistant"; text: string }[]> {
+export async function history(sessionId: string, dir: string, last = 30): Promise<{ role: "user" | "assistant"; text: string }[]> {
   const out: { role: "user" | "assistant"; text: string }[] = [];
   for (const m of await getSessionMessages(sessionId, { dir })) {
     if (m.type === "system" || m.parent_tool_use_id) continue;

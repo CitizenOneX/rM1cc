@@ -32,7 +32,7 @@ import type { PermissionRequest } from "./session.ts";
 import { Panel, SOFT_ROWS } from "./panel.ts";
 import type { Choice, Prompt } from "./panel.ts";
 import { Coverage, Measure } from "./glyphs.ts";
-import { history, starts, tilde } from "./sessions.ts";
+import { history, rememberOwn, sessionFile, sessionStamp, starts, tilde } from "./sessions.ts";
 import { strokesToPng } from "./png.ts";
 import { Tablet } from "./tablet.ts";
 import { Transcript } from "./transcript.ts";
@@ -228,6 +228,8 @@ async function requestPermission(req: PermissionRequest): Promise<PermissionResu
 const transcript = new Transcript(48);
 let tabletStatus = "ready";
 let view: View | null = null;
+/** The tablet has said hello at least once, so its size is known. */
+let tabletSeen = false;
 let tablet: Tablet | null = null;
 let panel: Panel | null = null;
 const MODES: PermissionMode[] = ["default", "acceptEdits", "plan"];
@@ -271,6 +273,7 @@ function startTablet(): void {
   panel.setModeLabel(`Mode: ${mode}`);
   tablet.on("message", (m) => {
     if (m.t === "hello") {
+      tabletSeen = true;
       say(`[tablet] connected: cell ${m.cell_w}x${m.cell_h} px, grid ${m.cols}x${m.rows}`);
       if (m.os && !TESTED_OS.includes(m.os)) {
         say(`[tablet] WARNING: the tablet runs OS ${m.os}; this has only been tested on ${TESTED_OS.join(", ")}. If the screen misbehaves, hold Left+Right for 2 s to leave.`);
@@ -339,29 +342,84 @@ rl.on("SIGINT", () => {
 if (!headless) rl.on("close", () => (live ? session.close() : process.exit(0)));
 
 let resume: string | undefined;
-if (argv.includes("--pick")) {
-  const chosen = await pickStart();
-  cwd = chosen.cwd;
-  resume = chosen.resume;
-  if (resume) {
-    // Show where it left off.
-    for (const m of await history(resume, cwd).catch(() => [])) {
-      if (m.role === "user") transcript.addUser(m.text);
-      else {
-        transcript.appendAssistant(m.text);
-        transcript.endAssistant();
-      }
+/** Put the end of a stored conversation on the page. */
+async function showHistory(id: string, dir: string): Promise<void> {
+  const messages = await history(id, dir).catch(() => []);
+  transcript.clear();
+  for (const m of messages) {
+    if (m.role === "user") transcript.addUser(m.text);
+    else {
+      transcript.appendAssistant(m.text);
+      transcript.endAssistant();
     }
+  }
+}
+
+/**
+ * Show a session that something else may be writing to, keeping up with it
+ * as it grows, without touching it. Resolves when the user takes it over
+ * (true) or goes back to the list (false).
+ */
+async function follow(id: string, dir: string): Promise<boolean> {
+  tabletStatus = "following (read-only)";
+  await showHistory(id, dir);
+  (view as View | null)?.showLatest();
+  const file = sessionFile(id);
+  let stamp = file ? sessionStamp(file) : "";
+  let busyReading = false;
+  const timer = setInterval(() => {
+    if (!file || busyReading || sessionStamp(file) === stamp) return;
+    stamp = sessionStamp(file);
+    busyReading = true;
+    void showHistory(id, dir).finally(() => {
+      busyReading = false;
+      (view as View | null)?.invalidate();
+    });
+  }, 1500);
+  say("\nFollowing this session read-only. It updates as the other client works.");
+  const answer = await askBoth(
+    "t = take over (only if nothing else is using it), b = back to the list> ",
+    {
+      title: "Following, read-only",
+      body: "Take over only if no other client is using this session.",
+      choices: [
+        { id: "b", label: "Back to list" },
+        { id: "t", label: "Take over" },
+      ],
+      layout: "row",
+    },
+    new AbortController().signal,
+  );
+  clearInterval(timer);
+  const choice = answer === null ? "b" : "tap" in answer ? answer.tap : answer.line.trim().toLowerCase();
+  return choice === "t";
+}
+
+if (argv.includes("--pick")) {
+  for (;;) {
+    const chosen = await pickStart();
+    cwd = chosen.cwd;
+    resume = chosen.resume;
+    if (!resume) break;
+    if (chosen.ours) {
+      await showHistory(resume, cwd); // show where it left off
+      break;
+    }
+    if (await follow(resume, cwd)) {
+      rememberOwn(resume);
+      break;
+    }
+    transcript.clear();
   }
   tabletStatus = "ready";
   (view as View | null)?.showLatest();
 }
 
 /** Ask, here and on the tablet, which session to pick up or where to start one. */
-async function pickStart(): Promise<{ cwd: string; resume?: string }> {
+async function pickStart(): Promise<{ cwd: string; resume?: string; ours?: boolean }> {
   tabletStatus = "choose a session";
   // The tablet's list needs its size; do not wait for ever for a tablet that is not there.
-  if (tablet) await Promise.race([tablet.hello().catch(() => {}), new Promise((r) => setTimeout(r, 20_000))]);
+  if (tablet && !tabletSeen) await Promise.race([tablet.hello().catch(() => {}), new Promise((r) => setTimeout(r, 20_000))]);
   const never = new AbortController().signal;
   for (;;) {
     const list = await starts();
@@ -385,7 +443,7 @@ async function pickStart(): Promise<{ cwd: string; resume?: string }> {
     if (answer === null) continue; // dismissed on the tablet: ask again
     const text = "tap" in answer ? answer.tap : answer.line.trim();
     const entry = /^\d+$/.test(text) ? list[Number(text) - 1] : undefined;
-    if (entry) return { cwd: entry.cwd, resume: entry.resume };
+    if (entry) return { cwd: entry.cwd, resume: entry.resume, ours: entry.ours };
     const folder = resolve(text.replace(/^~(?=$|\/)/, process.env.HOME ?? "~"));
     if (text !== "" && existsSync(folder)) return { cwd: folder };
     say(`[not a number on the list or a folder that exists: ${text}]`);
@@ -399,6 +457,7 @@ const session = new Session({
     onReady: (i) => {
       mode = i.permissionMode as PermissionMode;
       panel?.setModeLabel(`Mode: ${mode}`);
+      rememberOwn(i.sessionId);
       say(`[ready] model=${i.model} credential=${i.credential} mode=${i.permissionMode} cwd=${i.cwd}`);
     },
     onText: (delta) => {
