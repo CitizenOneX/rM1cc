@@ -36,7 +36,7 @@ import type { Choice, Prompt } from "./panel.ts";
 import type { TabletMsg } from "./proto.ts";
 import { recent, remember } from "./prompts.ts";
 import { Coverage, Measure } from "./glyphs.ts";
-import { ago, history, kebab, namePrefix, topicWords, nameSession, machineName, place, rememberOwn, sessionFile, sessionStamp, sessionTitle, starts, tilde } from "./sessions.ts";
+import { ago, history, kebab, namePrefix, topicWords, nameSession, place, rememberOwn, sessionFile, sessionStamp, sessionTitle, starts, tilde } from "./sessions.ts";
 import { loadImage, pngBitmap } from "./image.ts";
 import { setPictures } from "./layout.ts";
 import { strokesToPng } from "./png.ts";
@@ -673,7 +673,9 @@ async function chooseSession(): Promise<void> {
       tabletStatus = "starting a cloud session…";
       (view as View | null)?.invalidate();
       try {
-        title = `${machineName()}-cloud`;
+        // Named for where it runs, not for this Mac, with the time to tell them apart: cloud-14dec-0312.
+        const now = new Date();
+        title = `cloud-${now.getDate()}${now.toLocaleString("en", { month: "short" }).toLowerCase()}-${String(now.getHours()).padStart(2, "0")}${String(now.getMinutes()).padStart(2, "0")}`;
         sharedId = await createCloud(title, SURFACE_NOTE);
       } catch (e) {
         say(`[no cloud session: ${e instanceof Error ? e.message : String(e)}]`);
