@@ -71,10 +71,31 @@ pub enum HostMsg {
         #[serde(default)]
         full: bool,
     },
+    /// Redraw some rows of the page that is already on screen, and
+    /// optionally the status bar. Only those areas are refreshed.
+    Patch {
+        id: u32,
+        rows: Vec<PatchRow>,
+        #[serde(default)]
+        status: Option<(String, String)>,
+        #[serde(default)]
+        wf: PageWaveform,
+    },
     Bye {
         #[serde(default)]
         reason: String,
     },
+}
+
+/// New contents for one row of the content grid: runs of text, a rule, or
+/// (with neither) blank.
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+pub struct PatchRow {
+    pub row: i32,
+    #[serde(default)]
+    pub line: Vec<Run>,
+    #[serde(default)]
+    pub rule: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -151,5 +172,16 @@ mod tests {
         assert_eq!((id, wf, full, status_right.as_str()), (3, PageWaveform::Gc16, false, ""));
         assert_eq!(blocks.len(), 2);
         assert_eq!(blocks[1], Block::Rule { row: 2 });
+    }
+
+    #[test]
+    fn parses_patch() {
+        let json = r#"{"t":"patch","id":9,"rows":[{"row":4,"line":[{"s":"x"}]},{"row":5},{"row":6,"rule":true}],
+            "status":["left","right"],"wf":"a2"}"#;
+        let HostMsg::Patch { id, rows, status, wf } = serde_json::from_str(json).unwrap() else { panic!("not a patch") };
+        assert_eq!((id, wf), (9, PageWaveform::A2));
+        assert_eq!(status, Some(("left".into(), "right".into())));
+        assert_eq!(rows[1], PatchRow { row: 5, line: vec![], rule: false });
+        assert!(rows[2].rule);
     }
 }

@@ -1,19 +1,27 @@
-// M2: a plain console front end for the session, to prove the SDK loop,
-// subscription auth and permission callback before the tablet is involved.
+// A terminal front end for the session. With --tablet, the conversation is
+// also shown live on the reMarkable (prompts are still typed here, and
+// permission prompts are still answered here).
 //
-//   node src/console.ts [working-directory]
+//   node src/console.ts [--tablet] [working-directory]
 //
 // Type a prompt and press Enter. During a permission prompt, answer 1/2/3.
 // Commands: /mode <default|acceptEdits|plan>, /stop (interrupt), /quit or /exit.
 // Ctrl+C interrupts a running turn; when idle, or pressed twice, it quits.
+// On the tablet: Left/Right turn pages (the last page follows the reply),
+// Left+Right held for 2 s closes the tablet view.
 
 import * as readline from "node:readline";
 import { resolve } from "node:path";
 import type { PermissionMode, PermissionResult } from "@anthropic-ai/claude-agent-sdk";
 import { ApiKeyCredentialError, Session } from "./session.ts";
 import type { PermissionRequest } from "./session.ts";
+import { Tablet } from "./tablet.ts";
+import { Transcript } from "./transcript.ts";
+import { View } from "./view.ts";
 
-const cwd = resolve(process.argv[2] ?? process.cwd());
+const argv = process.argv.slice(2);
+const useTablet = argv.includes("--tablet");
+const cwd = resolve(argv.find((a) => !a.startsWith("--")) ?? process.cwd());
 const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
 
 /** When set, the next input line answers a question instead of going to Claude. */
@@ -92,21 +100,70 @@ async function requestPermission(req: PermissionRequest): Promise<PermissionResu
   return { behavior: "deny", message: note || "The user denied this action." };
 }
 
+// --- Optional mirror of the conversation on the tablet ---
+const transcript = new Transcript(48);
+let tabletStatus = "ready";
+let view: View | null = null;
+let tablet: Tablet | null = null;
+if (useTablet) {
+  tablet = new Tablet();
+  view = new View(tablet, () => ({ status: tabletStatus, rows: transcript.rows() }));
+  tablet.on("message", (m) => {
+    if (m.t === "hello") {
+      say(`[tablet] cell ${m.cell_w}x${m.cell_h} px, grid ${m.cols}x${m.rows}`);
+      transcript.setWidth(m.cols);
+    } else if (m.t === "log") say(`[tablet log] ${m.msg}`);
+  });
+  tablet.on("close", (why) => {
+    say(`[tablet closed] ${why}`);
+    view = null;
+    tablet = null;
+  });
+}
+const setStatus = (text: string) => {
+  tabletStatus = text;
+  view?.invalidate();
+};
+
 let busy = false;
 const session = new Session({
   cwd,
   events: {
     onReady: (i) => say(`[ready] model=${i.model} credential=${i.credential} mode=${i.permissionMode} cwd=${i.cwd}`),
     onText: (delta) => {
+      transcript.appendAssistant(delta);
+      view?.invalidate();
       process.stdout.write(delta);
       midLine = !delta.endsWith("\n");
     },
-    onToolUse: (name, input) => say(`[tool] ${name} ${summarise(name, input as Record<string, unknown>).split("\n")[0]}`),
+    onToolUse: (name, input) => {
+      const what = summarise(name, input as Record<string, unknown>).split("\n")[0]!;
+      transcript.addNote(`${name}: ${what.replace(/^\$ /, "")}`);
+      view?.invalidate();
+      say(`[tool] ${name} ${what}`);
+    },
     onTurnEnd: (i) => {
       busy = false;
+      transcript.endAssistant();
+      setStatus(i.ok ? "ready" : `stopped: ${i.detail}`);
+      if (view) {
+        // Let the last update land before reading the numbers.
+        const v = view;
+        setTimeout(() => {
+          const st = v.takeStats();
+          say(`[tablet] ${st.updates} screen updates, avg ${st.avgTabletMs} ms on the tablet, ${st.avgRoundTripMs} ms round trip`);
+        }, 1500);
+      }
       say(`[turn ${i.ok ? "done" : `ended: ${i.detail}`} in ${(i.durationMs / 1000).toFixed(1)}s]`);
     },
-    requestPermission,
+    requestPermission: async (req) => {
+      setStatus(`waiting: allow ${req.toolName}? (answer on the Mac)`);
+      try {
+        return await requestPermission(req);
+      } finally {
+        setStatus("working…");
+      }
+    },
   },
 });
 
@@ -130,6 +187,9 @@ rl.on("line", (line) => {
   }
   if (text.startsWith("/")) return say(`[unknown command ${text.split(" ")[0]}; commands: /mode /stop /quit]`);
   busy = true;
+  transcript.addUser(text);
+  tabletStatus = "working…";
+  view?.showLatest();
   session.send(text);
 });
 // Ctrl+C: interrupt a running turn; when idle (or pressed twice), quit.
@@ -155,4 +215,5 @@ try {
   }
 } finally {
   rl.close();
+  tablet?.close();
 }

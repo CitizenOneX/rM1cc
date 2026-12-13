@@ -269,7 +269,7 @@ export function markdownRows(markdown: string, width: number): Row[] {
 }
 
 /** One transcript entry. */
-export type Item = { role: "user" | "assistant"; markdown: string };
+export type Item = { role: "user" | "assistant" | "note"; markdown: string };
 
 export function transcriptRows(items: Item[], width: number): Row[] {
   const rows: Row[] = [];
@@ -278,6 +278,11 @@ export function transcriptRows(items: Item[], width: number): Row[] {
     if (item.role === "user") {
       const first = [text("❯ ", { b: true })];
       for (const line of wrap(atomsOf(item.markdown, { b: true }), width, first, [text("  ")])) rows.push({ line });
+    } else if (item.role === "note") {
+      // Notes (tool calls and the like) are one line, cut to fit.
+      const chars = [...plain(item.markdown.replaceAll("\n", " "))];
+      const body = chars.length > width - 2 ? chars.slice(0, width - 3).join("") + "…" : chars.join("");
+      rows.push({ line: [text("⚙ "), text(body, { u: true })] });
     } else {
       rows.push(...markdownRows(item.markdown, width));
     }
