@@ -115,7 +115,8 @@ export class Tablet extends EventEmitter<Events> {
       if (!this.#announcedDown) this.emit("down", reason);
       this.#announcedDown = true;
       this.#retry = setTimeout(() => this.connect(), this.#delay);
-      this.#delay = Math.min(this.#delay * 2, 15_000);
+      // Not long between tries: a tablet that slept is back as soon as its network is.
+      this.#delay = Math.min(this.#delay * 2, 6_000);
     };
     child.on("exit", onEnd);
     child.on("error", (e) => {

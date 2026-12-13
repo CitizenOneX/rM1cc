@@ -29,6 +29,8 @@ enum Event {
     PenMove(i32, i32),
     PenUp,
     ExitChord,
+    /// The power button was pressed and let go, at this moment.
+    Power(Instant),
 }
 
 /// The panel on screen, kept so page turns can redraw it and taps can be
@@ -109,6 +111,7 @@ fn key_reader(tx: mpsc::Sender<Event>) {
     const LEFT: u16 = 105;
     const HOME: u16 = 102;
     const RIGHT: u16 = 106;
+    const POWER: u16 = 116;
     let Ok(mut keys) = File::open(KEYS_PATH) else { return };
     let (mut left, mut right, mut chorded) = (false, false, false);
     let mut both_since: Option<Instant> = None;
@@ -136,6 +139,9 @@ fn key_reader(tx: mpsc::Sender<Event>) {
                 RIGHT => right = down,
                 HOME if !down => {
                     let _ = tx.send(Event::Key("home"));
+                }
+                POWER if !down => {
+                    let _ = tx.send(Event::Power(Instant::now()));
                 }
                 _ => {}
             }
@@ -305,6 +311,37 @@ fn refresh(fb: &mut Framebuffer, rect: Rect, wf: Waveform, mode: UpdateMode) -> 
     start.elapsed().as_millis() as u32
 }
 
+/// Minutes without a touch, a stroke, a button or anything new from the Mac
+/// before the tablet sleeps. The file holds a number; 0 means never.
+const IDLE_FILE: &str = "/home/root/rm1cc/idle-minutes";
+const IDLE_MINUTES: u64 = 20;
+/// After waking with the link to the Mac gone, how long to keep the screen
+/// for the Mac to come back and take it over again.
+const REJOIN: Duration = Duration::from_secs(60);
+
+fn idle_limit() -> Option<Duration> {
+    let minutes = std::fs::read_to_string(IDLE_FILE).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(IDLE_MINUTES);
+    (minutes > 0).then(|| Duration::from_secs(minutes * 60))
+}
+
+/// Put the tablet to sleep, as its own interface does, and return when it
+/// wakes (the power button). The status line says so meanwhile: e-ink keeps
+/// showing the page.
+fn sleep(fb: &mut Framebuffer, text: &mut TextRenderer) {
+    let bar = Grid::for_renderer(text).status_rect();
+    let saved = fb.copy(bar);
+    notice(fb, text, "asleep - press the power button to wake");
+    send(&TabletMsg::Log { msg: "going to sleep".into() });
+    // Returns once the tablet has woken.
+    let done = std::process::Command::new("systemctl").arg("suspend").status();
+    if !done.is_ok_and(|s| s.success()) {
+        send(&TabletMsg::Log { msg: "could not sleep (systemctl suspend failed)".into() });
+    }
+    fb.paste(bar, &saved);
+    refresh(fb, bar, Waveform::Du, UpdateMode::Partial);
+    send(&TabletMsg::Log { msg: "awake".into() });
+}
+
 fn notice(fb: &mut Framebuffer, text: &mut TextRenderer, left: &str) {
     page::draw_status(fb, text, left, "", false);
     refresh(fb, Grid::for_renderer(text).status_rect(), Waveform::Du, UpdateMode::Partial);
@@ -406,8 +443,34 @@ fn run(cell_w: i32) -> io::Result<&'static str> {
     // uses the 16-level waveform instead.
     let mut grey_rows: BTreeSet<i32> = BTreeSet::new();
 
-    for event in rx {
+    let idle = idle_limit();
+    let mut active = Instant::now();
+    // When the tablet last woke: button presses from before that are stale
+    // (the press that woke it among them).
+    let mut woke: Option<Instant> = None;
+    loop {
+        let event = match rx.recv_timeout(Duration::from_secs(15)) {
+            Ok(event) => event,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if idle.is_some_and(|limit| active.elapsed() >= limit) {
+                    sleep(&mut fb, &mut text);
+                    woke = Some(Instant::now());
+                    active = Instant::now();
+                }
+                continue;
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        };
+        active = Instant::now();
         match event {
+            Event::Power(at) => {
+                if woke.is_some_and(|w| at < w + Duration::from_secs(1)) {
+                    continue;
+                }
+                sleep(&mut fb, &mut text);
+                woke = Some(Instant::now());
+                active = Instant::now();
+            }
             Event::Host(HostMsg::Hello { proto }) => {
                 if proto != proto::PROTO_VERSION {
                     notice(&mut fb, &mut text, "host speaks a different protocol version");
@@ -687,6 +750,19 @@ fn run(cell_w: i32) -> io::Result<&'static str> {
             }
             Event::Host(HostMsg::Bye { .. }) => return Ok("host said bye"),
             Event::HostGone(why) => {
+                // After a sleep the link is usually gone, and the Mac is
+                // already trying to come back: it starts this program
+                // afresh, which ends this one. Keep the screen for it.
+                if woke.is_some() {
+                    notice(&mut fb, &mut text, "awake - reconnecting to the Mac...");
+                    let until = Instant::now() + REJOIN;
+                    while let Some(left) = until.checked_duration_since(Instant::now()) {
+                        if let Ok(Event::ExitChord) = rx.recv_timeout(left) {
+                            notice(&mut fb, &mut text, "returning to reMarkable");
+                            return Ok("exit chord");
+                        }
+                    }
+                }
                 notice(&mut fb, &mut text, "host disconnected - returning to reMarkable");
                 send(&TabletMsg::Log { msg: why });
                 return Ok("host gone");
