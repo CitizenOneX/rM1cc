@@ -13,7 +13,7 @@
 set -eu
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 CONF="$HOME/.config/rm1cc"
-HOST="${RM1CC_HOST:-rm1}"
+. "$(dirname "$0")/tablet.sh"
 MAIN="$(sed -n "s/^HERE='\(.*\)'$/\1/p" "$CONF/host" 2>/dev/null)"
 [ -n "$MAIN" ] || { echo "remote start is not set up (run tools/setup-remote-start.sh first)" >&2; exit 1; }
 
@@ -30,7 +30,8 @@ else
   [ -f "$USE/host/src/console.ts" ] || { echo "not an rm1cc checkout: $USE" >&2; exit 1; }
 fi
 
-if pgrep -f "console.ts --tablet" >/dev/null || [ "$(ssh -o BatchMode=yes "$HOST" 'systemctl is-active rm1cc' 2>/dev/null)" = active ]; then
+[ -n "$TABLET_UP" ] || { echo "cannot reach the tablet (USB, its last address, or Tailscale)" >&2; exit 1; }
+if pgrep -f "console.ts --tablet" >/dev/null || [ "$($T 'systemctl is-active rm1cc' 2>/dev/null)" = active ]; then
   echo "a session is open on the tablet: end it first (hold Left+Right for 2 s)" >&2
   exit 1
 fi
@@ -49,7 +50,7 @@ fi
 # The tablet program, when this checkout's differs from the one installed.
 "$USE/tools/build-tablet.sh" >/dev/null
 BIN="$USE/tablet/target/armv7-unknown-linux-musleabihf/release/rm1cc"
-if [ "$(shasum -a 256 < "$BIN" | cut -d' ' -f1)" = "$(ssh -o BatchMode=yes "$HOST" 'sha256sum < /home/root/rm1cc/rm1cc' | cut -d' ' -f1)" ]; then
+if [ "$(shasum -a 256 < "$BIN" | cut -d' ' -f1)" = "$($T 'sha256sum < /home/root/rm1cc/rm1cc' | cut -d' ' -f1)" ]; then
   echo "tablet program: already this version"
 else
   "$USE/tools/deploy.sh" rm1cc

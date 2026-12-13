@@ -1,7 +1,7 @@
 #!/bin/sh
 # Check that the Mac and the tablet are set up the way rm1cc expects.
-# Changes nothing. Usage: tools/doctor.sh     (ssh alias: rm1, or RM1CC_HOST)
-HOST="${RM1CC_HOST:-rm1}"
+# Changes nothing. Usage: tools/doctor.sh     (reaches the tablet as tools/tablet.sh says)
+. "$(dirname "$0")/tablet.sh"
 TESTED_OS="3.29.1.0"
 fail=0
 ok()   { printf '  ok    %s\n' "$1"; }
@@ -21,48 +21,48 @@ else
 fi
 [ -d "$(dirname "$0")/../host/node_modules" ] && ok "host dependencies installed" || warn "run: cd host && npm install"
 
-echo "Tablet ($HOST):"
-if ! ssh -o BatchMode=yes -o ConnectTimeout=5 "$HOST" true 2>/dev/null; then
+echo "Tablet ($HOST${TABLET_AT:+ at $TABLET_AT}):"
+if [ -z "$TABLET_UP" ]; then
   warn "cannot log in with the key. Is the tablet plugged in, awake and unlocked? (If the Mac was locked when it was plugged in, unplug and replug.)"
   exit 1
 fi
 ok "key login works"
 
 # Password logins must stay refused. An OS update can put the file back.
-if ssh -o BatchMode=yes "$HOST" 'grep -q -- "-s" /etc/default/dropbear' 2>/dev/null; then
+if $T 'grep -q -- "-s" /etc/default/dropbear' 2>/dev/null; then
   ok "password login is disabled (dropbear -s)"
 else
   warn "password login is ENABLED again (/etc/default/dropbear has lost -s). See PLAN.md section 3."
 fi
 
-os=$(ssh -o BatchMode=yes "$HOST" 'sed -n "s/^IMG_VERSION=//p" /etc/os-release' | tr -d '"')
+os=$($T 'sed -n "s/^IMG_VERSION=//p" /etc/os-release' | tr -d '"')
 if [ "$os" = "$TESTED_OS" ]; then ok "OS $os (tested)"; else warn "OS $os has not been tested (tested: $TESTED_OS)"; fi
 
-if ssh -o BatchMode=yes "$HOST" 'grep -q "^AutoUpdate=false" /home/root/.config/remarkable/xochitl.conf'; then
+if $T 'grep -q "^AutoUpdate=false" /home/root/.config/remarkable/xochitl.conf'; then
   ok "automatic updates are off"
 else
   warn "automatic updates are on: an update can change the display driver under us"
 fi
 
 for f in rm1cc launch; do
-  ssh -o BatchMode=yes "$HOST" "test -x /home/root/rm1cc/$f" && ok "$f is deployed" || warn "$f is missing: run tools/build-tablet.sh, then tools/deploy.sh $f"
+  $T "test -x /home/root/rm1cc/$f" && ok "$f is deployed" || warn "$f is missing: run tools/build-tablet.sh, then tools/deploy.sh $f"
 done
 
-state=$(ssh -o BatchMode=yes "$HOST" 'systemctl is-active rm1cc; systemctl is-active xochitl' | tr '\n' ' ')
+state=$($T 'systemctl is-active rm1cc; systemctl is-active xochitl' | tr '\n' ' ')
 case "$state" in
   "active "*)       ok "rm1cc is running on the tablet now" ;;
   "inactive active "*) ok "the tablet is showing its normal interface" ;;
   *)                warn "unexpected state (rm1cc, xochitl): $state" ;;
 esac
-batt=$(ssh -o BatchMode=yes "$HOST" 'cat /sys/class/power_supply/bq27441-0/capacity')
+batt=$($T 'cat /sys/class/power_supply/bq27441-0/capacity')
 ok "battery $batt%"
-df=$(ssh -o BatchMode=yes "$HOST" 'df -h /home | tail -n 1' | awk '{print $4}')
+df=$($T 'df -h /home | tail -n 1' | awk '{print $4}')
 ok "free space on /home: $df"
 
 # Optional: starting from the tablet, and Tailscale. Reported, never a failure.
 echo "Starting from the tablet (optional):"
 note() { printf '  --    %s\n' "$1"; }
-remote=$(ssh -o BatchMode=yes "$HOST" 'systemctl is-active rm1cc-starter; systemctl is-active rm1cc-tailscaled; D=/home/root/rm1cc/tailscale; [ -x $D/tailscale ] && $D/tailscale --socket=$D/tailscaled.sock ip -4 2>/dev/null | head -n 1' | tr '\n' ' ')
+remote=$($T 'systemctl is-active rm1cc-starter; systemctl is-active rm1cc-tailscaled; D=/home/root/rm1cc/tailscale; [ -x $D/tailscale ] && $D/tailscale --socket=$D/tailscaled.sock ip -4 2>/dev/null | head -n 1' | tr '\n' ' ')
 set -- $remote
 [ "${1:-}" = active ] && ok "the button listener is running (hold Left+Right for 2 s)" || note "button listener not set up (tools/setup-remote-start.sh)"
 if nc -z -G 2 localhost 22 2>/dev/null; then ok "the Mac accepts SSH (Remote Login)"; else note "Remote Login is off on the Mac, so the tablet cannot ask it to start"; fi

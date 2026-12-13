@@ -145,6 +145,11 @@ in. Then add the Mac's Tailscale name to `MAC_ADDRS` in
 `/home/root/rm1cc/mac.conf` on the tablet as `ts:NAME`, for example
 `MAC_ADDRS="10.11.99.2 ts:mac-mini"`.
 
+The tools on the Mac (`doctor.sh`, `deploy.sh`, `use-checkout.sh`, the
+setup scripts) find the tablet the same way: the cable first, then the
+address it last asked for a session from, then its Tailscale name (`rm1`,
+or `RM1CC_TAILNET`). The tablet must be awake.
+
 Both scripts take `--remove`. A reMarkable system update may delete the two
 unit files from `/etc/systemd/system`; run the scripts again afterwards.
 
