@@ -73,6 +73,7 @@ fn draw_line<S: Surface>(s: &mut S, t: &mut TextRenderer, g: &Grid, col: i32, ro
     let max_x = g.margin_x + g.cols * g.cell_w;
     let y = g.content_top + row * g.cell_h;
     let mut x = g.margin_x + col * g.cell_w;
+    t.set_in_row(true);
     for run in line {
         let style = Style { bold: run.b, inverse: run.inv, underline: run.u };
         if run.p {
@@ -86,6 +87,7 @@ fn draw_line<S: Surface>(s: &mut S, t: &mut TextRenderer, g: &Grid, col: i32, ro
         let text = truncate(&run.s, room);
         x += t.draw(s, x, y, &text, style, antialias) * g.cell_w;
     }
+    t.set_in_row(false);
 }
 
 fn draw_rule<S: Surface>(s: &mut S, g: &Grid, row: i32) {

@@ -43,6 +43,9 @@ pub struct TextRenderer {
     prose: Font,
     prose_px: f32,
     prose_baseline: i32,
+    /// Baseline for fixed-width text in a row of the page (see `in_row`).
+    row_baseline: i32,
+    in_row: bool,
     prose_cache: HashMap<char, (Metrics, Vec<u8>)>,
 }
 
@@ -86,9 +89,17 @@ impl TextRenderer {
             prose_px -= 1.0;
         }
         let (top, bottom) = extent(prose_px);
-        // Share the fixed-width baseline when the letters still fit the row
-        // that way, so code within a sentence sits on the same line.
-        let prose_baseline = if top <= baseline && baseline - bottom <= cell_h { baseline } else { (cell_h - (top - bottom)) / 2 + top };
+        // Prose letters are centred in the row by their ink. Fixed-width
+        // text in the same row (code within a sentence, list numbers) is
+        // moved onto that baseline, as long as its own letters still fit.
+        let prose_baseline = (cell_h - (top - bottom)) / 2 + top;
+        let (mut mono_top, mut mono_bottom) = (0, 0);
+        for ch in "bdfhklgjpqy()[]{}|/".chars() {
+            let m = regular.metrics(ch, font_px);
+            mono_top = mono_top.max(m.ymin + m.height as i32);
+            mono_bottom = mono_bottom.min(m.ymin);
+        }
+        let row_baseline = if mono_top <= prose_baseline && prose_baseline - mono_bottom <= cell_h { prose_baseline } else { baseline };
         TextRenderer {
             regular,
             bold,
@@ -100,8 +111,17 @@ impl TextRenderer {
             prose,
             prose_px,
             prose_baseline,
+            row_baseline,
+            in_row: false,
             prose_cache: HashMap::new(),
         }
+    }
+
+    /// While set, fixed-width text is drawn on the baseline prose uses, so
+    /// the two line up within a row. Elsewhere (the status bar, keys) it
+    /// stays centred in its cell.
+    pub fn set_in_row(&mut self, in_row: bool) {
+        self.in_row = in_row;
     }
 
     pub fn cell_w(&self) -> i32 {
@@ -245,6 +265,7 @@ impl TextRenderer {
         let (fg_is_white, bg) = if style.inverse { (true, BLACK) } else { (false, WHITE) };
         let fg = if fg_is_white { WHITE } else { BLACK };
         let (cell_w, cell_h, font_px) = (self.cell_w, self.cell_h, self.font_px);
+        let baseline = if self.in_row { self.row_baseline } else { self.baseline };
         let mut col = 0;
         for ch in text.chars() {
             let cx = x + col * cell_w;
@@ -261,7 +282,7 @@ impl TextRenderer {
                     font.rasterize(ch, font_px)
                 });
                 let gx = cx + m.xmin;
-                let gy = y + self.baseline - m.ymin - m.height as i32;
+                let gy = y + baseline - m.ymin - m.height as i32;
                 for row in 0..m.height {
                     for c in 0..m.width {
                         let cov = bitmap[row * m.width + c];
@@ -285,7 +306,7 @@ impl TextRenderer {
             }
             if style.underline {
                 let t = (cell_w / 9).max(2);
-                s.fill(Rect::new(cx, y + self.baseline + t + 1, cell_w, t), fg);
+                s.fill(Rect::new(cx, y + baseline + t + 1, cell_w, t), fg);
             }
             col += 1;
         }
@@ -347,6 +368,15 @@ mod tests {
                 assert_eq!(s.get(x, 199), WHITE);
                 assert_eq!(s.get(x, 200 + t.cell_h()), WHITE);
             }
+            // Fixed-width text in a row sits on the prose baseline.
+            let mut two = MemSurface::new();
+            t.draw_prose(&mut two, 0, 100, "x", plain, 1400);
+            t.set_in_row(true);
+            t.draw(&mut two, 200, 100, "x", plain, false);
+            t.set_in_row(false);
+            let lowest = |s: &MemSurface, x0: i32| (100..100 + t.cell_h()).rev().find(|&y| (x0..x0 + 60).any(|x| s.get(x, y) == BLACK));
+            let (p, m) = (lowest(&two, 0).unwrap(), lowest(&two, 200).unwrap());
+            assert!((p - m).abs() <= 1, "prose x ends at {p}, fixed-width x at {m}");
             // A character the prose font lacks takes one cell; a mark, none.
             assert_eq!(t.prose_advance('─'), None);
             assert_eq!(t.draw_prose(&mut s, 40, 400, "─", plain, 1400), cell_w);
