@@ -33,9 +33,9 @@ names from other projects are blurred.
 - **Four ways to write.** A big box for handwriting and sketches (sent to
   Claude as a picture), one-character strokes that can be taught your hand,
   a symbol page, and an on-screen keyboard.
-- **Sessions.** Resume a session started here or in any other Claude Code
-  client on the Mac, follow one read-only, or start a new one in a project
-  folder. Name sessions, change permission mode, recall earlier prompts.
+- **Sessions.** Resume a session started here, join one that Remote Control
+  has connected (and share it with claude.ai and the phone), follow any
+  other read-only, or start a new one in a project folder. Name sessions, change permission mode, recall earlier prompts.
 - **Start it from the tablet.** Hold two buttons and the Mac starts a
   session; the same hold hands the screen back to the reMarkable interface.
 - **Sleep.** The power button, or 20 idle minutes, puts the tablet to
@@ -103,6 +103,20 @@ Remote Control server (`claude rc`) running in them; those of recent
 sessions. Claude Code's own agent worktrees (`.claude/worktrees`) are left
 out of both lists. Avoid picking up a session that is still open
 in another window: both would write to the same conversation.
+
+An entry marked **shared** is a session running on this Mac with Remote
+Control connected (one started from claude.ai or the phone through
+`claude rc`, or a terminal session with `/remote-control` on). Opening it
+joins it as one more client: what you write runs there, and you see what
+the other clients write and Claude's replies as they happen. Permission
+requests go to every client and the first answer counts. Leaving it does
+not end it. Two things differ from a session started here: Claude has not
+been told it is being read on a tablet, so ask it to show pictures as
+Markdown images if it does not; and a drawing is sent the same way but has
+not been tried yet. `--join=<id>` in the terminal joins a session by the
+id at the end of its claude.ai address. See
+[docs/internals.md](docs/internals.md#shared-sessions) for how this works
+and what it depends on.
 
 `folder` is a folder on this Mac: Claude runs here, and the tablet is its
 screen, pen and buttons. `--continue`

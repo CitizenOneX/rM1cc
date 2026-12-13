@@ -144,6 +144,39 @@ Measured on the tablet this was built on.
 | Touch | `/dev/input/event2` |
 | Sleep | `systemctl suspend`; the Power button wakes it; Wi-Fi returns in about ten seconds |
 
+## Shared sessions
+
+A session with Remote Control connected lives on Anthropic's side as a
+numbered stream of events. One process on the Mac (the worker, started by
+`claude rc` or a terminal session) runs its turns; claude.ai, the phone and
+the desktop app are clients that read the stream and post to it. For such a
+session the host does not start Claude at all: `host/src/shared.ts` joins
+as another client, using the client library the Agent SDK ships
+(`@anthropic-ai/claude-agent-sdk/browser`), and `Session` feeds the same
+events to the rest of the host.
+
+- **Which sessions.** Claude Code keeps a record of each running session in
+  `~/.claude/sessions/`, with its id on claude.ai when Remote Control is
+  connected. Those are the ones marked shared.
+- **Login.** The client signs in with the Claude Code login: its access
+  token is read from the macOS Keychain (`Claude Code-credentials`) for
+  each connection, held in memory only, never logged or stored. Claude Code
+  renews it every few hours; a dropped link is rejoined with a fresh read.
+- **Joining.** The host asks for the session's newest events, takes the
+  permission mode and command list from the latest turn's start, and joins
+  after the newest event. The earlier conversation is shown from the local
+  transcript, as for any resumed session. (Joining from the beginning would
+  replay the stored history, old permission requests included.)
+- **Permission requests** reach every client. When another client answers,
+  nothing says so directly; the tool call's result arriving withdraws the
+  prompt here.
+- **This is not a documented interface.** The endpoints
+  (`/v1/code/sessions/{id}/events` and `.../events/stream` on
+  `api.anthropic.com`) are the ones Claude's own apps use. A Claude Code or
+  service update can change them without notice. If joining fails, the host
+  says so and returns to the list; sessions started on the tablet do not
+  depend on any of this.
+
 ## Known limits
 
 - One tablet at a time, and one session on it.
