@@ -2,6 +2,8 @@
 
 use crate::device::{SCREEN_H, SCREEN_W};
 use crate::fb::{Rect, Surface, BLACK, WHITE};
+use crate::graffiti::Recogniser;
+use std::sync::OnceLock;
 use crate::proto::{base64, Bits, Block, PatchRow, Run, SoftKey};
 use crate::text::{Style, TextRenderer};
 
@@ -167,17 +169,24 @@ const PENCIL: [&[(i32, i32)]; 3] = [
     &[(6, 14), (10, 18)],
     &[(13, 7), (17, 11)],
 ];
-/// One handwriting stroke (a "k": down to the left, a loop, down to the right), 10 units by 16.
-const LETTER_STROKE: [(i32, i32); 5] = [(10, 0), (1, 9), (1, 4), (4, 7), (10, 16)];
+/// The stroke for "g" exactly as the Help card shows it, in a unit box.
+fn letter_stroke() -> &'static [(f32, f32)] {
+    static G: OnceLock<Vec<(f32, f32)>> = OnceLock::new();
+    G.get_or_init(|| {
+        let r = Recogniser::builtin();
+        r.templates.iter().find(|t| t.name == "g").map(|t| t.path.clone()).unwrap_or_default()
+    })
+}
 
 /// Draw the icon `name` centred in `r`, `k` pixels to the unit. False if there is no such icon.
 fn draw_icon<S: Surface>(s: &mut S, name: &str, r: Rect, k: i32, colour: u16) -> bool {
     let k = k.max(1);
     let thick = k + 1;
-    // "strokes": the pencil, then a letter stroke with a dot where it starts.
+    // "strokes": the pencil, then the letter stroke with a square where it starts.
+    let (gap, letter) = (6, 18);
     let units = match name {
         "pen" => 24,
-        "strokes" => 24 + 3 + 10,
+        "strokes" => 24 + gap + letter,
         _ => return false,
     };
     let (ox, oy) = (r.x + (r.w - units * k) / 2, r.y + (r.h - 24 * k) / 2);
@@ -185,10 +194,14 @@ fn draw_icon<S: Surface>(s: &mut S, name: &str, r: Rect, k: i32, colour: u16) ->
         polyline(s, part, ox, oy, k, thick, colour);
     }
     if name == "strokes" {
-        let (lx, ly) = (ox + 27 * k, oy + 4 * k);
-        polyline(s, &LETTER_STROKE, lx, ly, k, thick, colour);
-        let dot = 2 * thick;
-        s.fill(Rect::new(lx + 10 * k - dot / 2, ly - dot / 2, dot, dot), colour);
+        let size = (letter * k) as f32;
+        let (lx, ly) = ((ox + (24 + gap) * k) as f32, (oy + 3 * k) as f32);
+        let points: Vec<(i32, i32)> = letter_stroke().iter().map(|p| ((lx + p.0 * size) as i32, (ly + p.1 * size) as i32)).collect();
+        polyline(s, &points, 0, 0, 1, thick, colour);
+        if let Some(&(sx, sy)) = points.first() {
+            let dot = 3 * thick + 1;
+            s.fill(Rect::new(sx - dot / 2, sy - dot / 2, dot, dot), colour);
+        }
     }
     true
 }

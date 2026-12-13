@@ -46,6 +46,9 @@ tools/doctor.sh
 | **Stop** | Shown only while Claude is working: stop it. During a prompt, dismiss it (denies a permission request) |
 | **...** | Refresh the screen if it has ghosting, or change the permission mode: Auto, Manual, Accept edits, Plan |
 
+These keys appear once a session is open (not on the start list). A new
+session opens with the writing panel already up.
+
 The status bar shows the permission mode. Sessions start in Auto;
 `RM1CC_MODE=default` starts them in Manual.
 
@@ -66,7 +69,7 @@ Keys act when you lift off. Hold one for over a second and a half to cancel.
 - **Fix**: when a stroke is misread or not read, tap Fix and then the
   character you meant. The text is corrected and the tablet remembers your
   way of drawing it.
-- **Sym** gives a page of symbol keys.
+- **?123** gives a page of digit and symbol keys.
 - The panel opens on a big box for handwriting or a sketch. The key with a
   pencil and a letter stroke switches to one-character strokes; the key with
   a pencil alone switches back. **Send** shows it to Claude along

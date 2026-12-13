@@ -34,10 +34,12 @@ const INPUT_ROWS = 2;
 const CURSOR = "▌";
 
 const SYMBOLS = [
-  [".", ",", "?", "!", "'", '"', ":", ";", "-", "_", "/", "\\"],
-  ["(", ")", "[", "]", "{", "}", "<", ">", "=", "+", "*", "&"],
-  ["@", "#", "$", "%", "^", "|", "~", "`"],
+  ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0", ".", ","],
+  ["?", "!", "'", '"', ":", ";", "-", "_", "/", "\\", "(", ")"],
+  ["[", "]", "{", "}", "<", ">", "=", "+", "*", "&", "@", "#"],
+  ["$", "%", "^", "|", "~", "`"],
 ];
+const SYM_ROWS = SYMBOLS.length * 2;
 
 /** Break text into lines of at most `width` cells, at spaces where possible. */
 export function wrap(text: string, width: number): string[] {
@@ -140,7 +142,7 @@ function inputBlockLines(cols: number, text: string): Line[] {
 /** Layout of the writing panel. Exported for tests. */
 export function layoutWriter(cols: number, rows: number, w: WriterState): PanelLayout & { headerRow: number; inputRow: number } {
   const keyRow = rows - SOFT_ROWS;
-  const boxRows = w.mode === "draw" ? DRAW_ROWS : WRITE_ROWS;
+  const boxRows = w.mode === "draw" ? DRAW_ROWS : w.mode === "sym" ? SYM_ROWS : WRITE_ROWS;
   const boxTop = keyRow - boxRows;
   const inputRow = boxTop - INPUT_ROWS;
   const headerRow = inputRow - 1;
@@ -153,7 +155,7 @@ export function layoutWriter(cols: number, rows: number, w: WriterState): PanelL
     w.mode === "draw"
       ? [["close", "Close"], ["abc", "abc", "strokes"], ["undo", "Undo"], ["clear", "Clear"], ["send", "Send"]]
       : w.mode === "abc"
-        ? [["close", "Close"], ["sym", "Sym"], ["draw", "Draw", "pen"], ["help", "Help"], ["fix", "Fix"], ["back", "Bksp"], ["space", "Space"], ["send", "Send"]]
+        ? [["close", "Close"], ["sym", "?123"], ["draw", "Draw", "pen"], ["help", "Help"], ["fix", "Fix"], ["back", "Bksp"], ["space", "Space"], ["send", "Send"]]
         : [["close", "Close"], ["abc", "abc", "strokes"], ["draw", "Draw", "pen"], ["back", "Bksp"], ["space", "Space"], ["send", "Send"]];
   const kw = Math.floor(cols / (w.mode === "abc" ? 8 : 6));
   const keys: SoftKey[] = names.map(([id, label, icon], i) => ({
@@ -179,22 +181,28 @@ export function layoutWriter(cols: number, rows: number, w: WriterState): PanelL
   return { top_row: top, blocks, keys, ink, ...(w.help && w.mode === "abc" ? { card: true } : {}), headerRow, inputRow };
 }
 
+/** The bottom key row: empty until there is a session to write to; with Stop while Claude works. */
+export type SoftRow = "none" | "idle" | "busy";
+
 /** What to send to the tablet for a grid of cols x rows. Exported for tests. */
 export function layoutPanel(
   cols: number,
   rows: number,
-  busy: boolean,
+  soft: SoftRow,
   prompt: { spec: Prompt; seq: number } | null,
 ): PanelLayout {
   const softRow = rows - SOFT_ROWS;
   // Input is wide and in the middle, in reach of either hand, and never
   // moves: Stop's place on the left is simply empty unless Claude is working.
   const side = Math.floor(cols / 7);
-  const keys: SoftKey[] = [
-    ...(busy ? [{ id: "esc", label: "Stop", col: 0, row: softRow, w: side, h: SOFT_ROWS }] : []),
-    { id: "write", label: "Input", col: side, row: softRow, w: cols - 2 * side, h: SOFT_ROWS },
-    { id: "menu", label: "...", col: cols - side, row: softRow, w: side, h: SOFT_ROWS },
-  ];
+  const keys: SoftKey[] =
+    soft === "none"
+      ? []
+      : [
+          ...(soft === "busy" ? [{ id: "esc", label: "Stop", col: 0, row: softRow, w: side, h: SOFT_ROWS }] : []),
+          { id: "write", label: "Input", col: side, row: softRow, w: cols - 2 * side, h: SOFT_ROWS },
+          { id: "menu", label: "...", col: cols - side, row: softRow, w: side, h: SOFT_ROWS },
+        ];
   if (!prompt) return { top_row: softRow, blocks: [], keys };
 
   const { spec, seq } = prompt;
@@ -249,6 +257,7 @@ export class Panel {
   #cols = 0;
   #rows = 0;
   #busy = false;
+  #live = false;
   #seq = 0;
   #open: { spec: Prompt; seq: number; resolve: (id: string | null) => void } | null = null;
   #writer: WriterState | null = null;
@@ -279,7 +288,7 @@ export class Panel {
         this.#last = null; // the new renderer does not hold that stroke
         this.#send();
       } else if (m.t === "tap") this.#tap(m.key);
-      else if (m.t === "key" && m.key === "home") this.toggleWriter();
+      else if (m.t === "key" && m.key === "home") this.#live && this.toggleWriter();
       else if (m.t === "glyph") this.#glyph(m.name, true);
       else if (m.t === "learned" && !m.ok) this.#note("could not learn that");
       else if (m.t === "ink") {
@@ -301,6 +310,13 @@ export class Panel {
 
   get writing(): boolean {
     return this.#writer !== null;
+  }
+
+  /** There is now a session to write to (or no longer): the bottom keys are shown only then. */
+  setLive(live: boolean): void {
+    if (live === this.#live) return;
+    this.#live = live;
+    if (this.#open || !this.#writer) this.#send();
   }
 
   /** Claude is working (so there is something to stop), or not. */
@@ -386,7 +402,7 @@ export class Panel {
   #tap(key: string): void {
     const open = this.#open;
     if (key === "esc" || key === "menu") return this.#h.onSoftKey(key);
-    if (key === "write") return this.toggleWriter();
+    if (key === "write") return this.#live ? this.toggleWriter() : undefined;
     if (open) {
       if (key.startsWith(`p${open.seq}:`)) this.#settle(key.slice(`p${open.seq}:`.length));
       return;
@@ -501,7 +517,7 @@ export class Panel {
     if (this.#rows === 0) return; // no hello yet
     const p: PanelLayout =
       this.#open || !this.#writer
-        ? layoutPanel(this.#cols, this.#rows, this.#busy, this.#open)
+        ? layoutPanel(this.#cols, this.#rows, !this.#live ? "none" : this.#busy ? "busy" : "idle", this.#open)
         : (({ headerRow: _h, inputRow: _i, ...rest }) => rest)(layoutWriter(this.#cols, this.#rows, this.#writer));
     // Growing: the view must stop drawing under the panel before it
     // appears. Shrinking: the tablet clears the area first, then the view

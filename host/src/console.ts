@@ -587,6 +587,12 @@ function handleLine(text: string, images: Buffer[] = []): void {
   session.send(text, images);
 }
 live = true;
+{
+  const p = panel as Panel | null;
+  p?.setLive(true);
+  // A new conversation starts with something to say: open the writing panel.
+  if (!resume && !p?.writing) p?.toggleWriter();
+}
 say(`rm1cc console. cwd=${cwd}. Type a prompt; /quit or Ctrl+C to exit.`);
 try {
   await session.run();
