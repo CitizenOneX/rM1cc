@@ -262,7 +262,7 @@ let battery = "";
 function startTablet(): void {
   if (tablet) return tablet.connect();
   tablet = new Tablet();
-  view = new View(tablet, () => ({ status: statusLine(), rows: transcript.rows(), right: [live ? modeName() : "", battery].filter(Boolean).join("  ") }), "a2", SOFT_ROWS);
+  view = new View(tablet, () => ({ status: statusLine(), rows: transcript.rows(), right: [live ? modeName() : "", battery].filter(Boolean).join("  "), ...(listPages ? { pages: listPages } : {}) }), "a2", SOFT_ROWS);
   panel = new Panel(tablet, {
     onSoftKey: (key) => {
       if (key === "menu") void menu();
@@ -488,6 +488,8 @@ const PICTURE_ROWS = 16;
 const DRAWING_ROWS = 6;
 /** The tablet's text cell and grid width, once it has said hello. */
 let cell: { w: number; h: number; cols: number } | null = null;
+/** While the start list is showing: its page count, for the status bar. */
+let listPages: string | null = null;
 /** The tablet's grid height, for how long a list fits; a guess until it says. */
 let gridRows = 29;
 
@@ -606,7 +608,7 @@ async function chooseSession(): Promise<void> {
  * the page); "New session" there leads to the folders, paged the same way.
  */
 async function pickStart(): Promise<{ cwd: string; resume?: string; ours?: boolean; title?: string }> {
-  tabletStatus = "choose a session";
+  tabletStatus = "Resume a session";
   // The tablet's list needs its size; do not wait for ever for a tablet that is not there.
   if (tablet && !tabletSeen) await Promise.race([tablet.hello().catch(() => {}), new Promise((r) => setTimeout(r, 20_000))]);
   let showing: "sessions" | "folders" = "sessions";
@@ -637,7 +639,10 @@ async function pickStart(): Promise<{ cwd: string; resume?: string; ours?: boole
       showing === "sessions" ? { id: "new", label: "New session" } : sessions.length > 0 ? { id: "back", label: "Back" } : { id: "", label: "" },
       ...(pages > 1 ? [{ id: "next", label: page < pages - 1 ? ">" : "" }] : []),
     ];
-    const what = showing === "sessions" ? "Resume a session" : "Start a new session in";
+    // The status bar is the list's heading, with its page count.
+    tabletStatus = showing === "sessions" ? "Resume a session" : "Start a new session in";
+    listPages = `${page + 1}/${pages}`;
+    (view as View | null)?.invalidate();
     // Left and Right on the tablet turn the page: the list is asked afresh.
     const turned = new AbortController();
     const onKey = (m: TabletMsg) => {
@@ -650,10 +655,11 @@ async function pickStart(): Promise<{ cwd: string; resume?: string; ours?: boole
     tablet?.on("message", onKey);
     const answer = await askBoth(
       "number, or a folder for a new session> ",
-      { title: pages > 1 ? `${what}  -  page ${page + 1} of ${pages}` : what, body: "", choices, layout: "stack", foot },
+      { title: "", body: "", choices, layout: "stack", foot, fill: true },
       turned.signal,
     );
     tablet?.off("message", onKey);
+    listPages = null;
     if (answer === null) continue; // a page turned, or dismissed on the tablet: ask again
     const text = "tap" in answer ? answer.tap : answer.line.trim();
     if ("tap" in answer && ["new", "back", "prev", "next", ""].includes(text)) {

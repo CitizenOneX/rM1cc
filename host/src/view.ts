@@ -14,7 +14,7 @@ import type { Tablet } from "./tablet.ts";
 const FULL_EVERY = 6;
 
 /** `right` is shown before the page count in the status bar (the battery level, say). */
-export type ViewState = { status: string; rows: Row[]; right?: string };
+export type ViewState = { status: string; rows: Row[]; right?: string; /** Shown in place of the transcript's own page count (a list's, say). */ pages?: string };
 
 /** Stands for a row whose on-screen contents are not known (a prompt was drawn over it). */
 const UNKNOWN: Row = { line: [{ s: "\u0000" }] };
@@ -126,7 +126,7 @@ export class View {
   #flush(): void {
     if (this.#gridRows === 0) return; // no hello yet
     this.#dirty = false;
-    const { status, rows, right: extra } = this.#source();
+    const { status, rows, right: extra, pages: listPages } = this.#source();
     const pages = paginate(rows, this.#gridRows);
     const page = Math.min(this.#page, pages.length - 1);
     this.#page = page;
@@ -151,7 +151,7 @@ export class View {
       this.#skip = 0;
     }
     // The arrow says there is more to read after this page.
-    const right = `${extra ? `${extra}  ` : ""}${page + 1}/${pages.length}${page < pages.length - 1 ? " ▶" : ""}`;
+    const right = `${extra ? `${extra}  ` : ""}${listPages ?? `${page + 1}/${pages.length}${page < pages.length - 1 ? " ▶" : ""}`}`;
     const statusKey = `${status}\n${right}`;
 
     if (!this.#shown || this.#shown.page !== page) {

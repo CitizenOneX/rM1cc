@@ -343,13 +343,17 @@ test("a prompt: Write and Home wait, and a withdrawn request is not shown", asyn
   assert.equal(await pick, null);
 });
 
-test("a list prompt: its own keys in the bottom row, and as many entries as fit", async () => {
+test("a list prompt: its own keys in the bottom row, and as many entries as fit from the top", async () => {
   const { listRoom } = await import("./panel.ts");
   const room = listRoom(29);
-  assert.equal(room, 12);
-  const choices = Array.from({ length: room }, (_, i) => ({ id: String(i + 1), label: `s${i}`, sub: "x", left: true }));
-  const l = layoutPanel(48, 29, "none", { spec: { title: "Resume a session", body: "", choices, layout: "stack", foot: [{ id: "prev", label: "<" }, { id: "new", label: "New session" }, { id: "next", label: ">" }] }, seq: 7 });
-  assert.ok(l.top_row >= 0);
-  assert.deepEqual(l.keys.filter((k) => k.row === 27).map((k) => k.id), ["p7:prev", "p7:new", "p7:next"]);
-  assert.equal(l.keys.filter((k) => k.row < 27).length, room);
+  assert.equal(room, 13);
+  const foot = [{ id: "prev", label: "<" }, { id: "new", label: "New session" }, { id: "next", label: ">" }];
+  const list = (n: number) => layoutPanel(48, 29, "none", { spec: { title: "", body: "", choices: Array.from({ length: n }, (_, i) => ({ id: String(i + 1), label: `s${i}`, sub: "x", left: true })), layout: "stack", foot, fill: true }, seq: 7 });
+  const full = list(room);
+  assert.equal(full.top_row, 0);
+  assert.deepEqual(full.blocks, []);
+  assert.deepEqual(full.keys.filter((k) => k.row === 27).map((k) => k.id), ["p7:prev", "p7:new", "p7:next"]);
+  assert.deepEqual(full.keys.filter((k) => k.row < 27).map((k) => k.row), Array.from({ length: room }, (_, i) => i * 2));
+  // A short last page starts at the top too.
+  assert.deepEqual(list(2).keys.filter((k) => k.row < 27).map((k) => k.row), [0, 2]);
 });
