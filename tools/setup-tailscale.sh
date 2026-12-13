@@ -9,9 +9,8 @@
 #
 # A system update may remove the unit file from /etc; run this again afterwards.
 set -eu
-HOST="${RM1CC_HOST:-rm1}"
+. "$(dirname "$0")/tablet.sh"
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
-T="ssh -o BatchMode=yes $HOST"
 D=/home/root/rm1cc/tailscale
 TS="$D/tailscale --socket=$D/tailscaled.sock"
 

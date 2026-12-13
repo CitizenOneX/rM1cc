@@ -19,9 +19,8 @@
 # The Mac must also accept SSH: System Settings > General > Sharing > Remote Login.
 # Undo: tools/setup-remote-start.sh --remove
 set -eu
-HOST="${RM1CC_HOST:-rm1}"
+. "$(dirname "$0")/tablet.sh"
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
-T="ssh -o BatchMode=yes $HOST"
 AUTH="$HOME/.ssh/authorized_keys"
 MARK="rm1cc-tablet"
 LABEL=dev.rm1cc.host
