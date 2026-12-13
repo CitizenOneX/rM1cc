@@ -133,6 +133,47 @@ pub enum UpdateAbi {
     Bytes76,
 }
 
+/// Something pixels can be drawn on: the real framebuffer, or memory in tests.
+pub trait Surface {
+    fn fill(&mut self, rect: Rect, colour: u16);
+    fn set(&mut self, x: i32, y: i32, colour: u16);
+}
+
+/// An in-memory surface the size of the screen, for tests and simulation.
+pub struct MemSurface {
+    pub pixels: Vec<u16>,
+}
+
+impl MemSurface {
+    pub fn new() -> Self {
+        MemSurface { pixels: vec![WHITE; (SCREEN_W * SCREEN_H) as usize] }
+    }
+    pub fn get(&self, x: i32, y: i32) -> u16 {
+        self.pixels[(y * SCREEN_W + x) as usize]
+    }
+}
+
+impl Default for MemSurface {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Surface for MemSurface {
+    fn fill(&mut self, rect: Rect, colour: u16) {
+        let Some(r) = rect.clipped() else { return };
+        for y in r.y..r.y + r.h {
+            let o = (y * SCREEN_W + r.x) as usize;
+            self.pixels[o..o + r.w as usize].fill(colour);
+        }
+    }
+    fn set(&mut self, x: i32, y: i32, colour: u16) {
+        if (0..SCREEN_W).contains(&x) && (0..SCREEN_H).contains(&y) {
+            self.pixels[(y * SCREEN_W + x) as usize] = colour;
+        }
+    }
+}
+
 pub struct Framebuffer {
     file: File,
     ptr: *mut u8,
@@ -178,15 +219,6 @@ impl Framebuffer {
         self.abi
     }
 
-    pub fn fill(&mut self, rect: Rect, colour: u16) {
-        let Some(r) = rect.clipped() else { return };
-        for y in r.y..r.y + r.h {
-            let off = y as usize * self.stride + r.x as usize * 2;
-            debug_assert!(off + r.w as usize * 2 <= self.len);
-            let row = unsafe { std::slice::from_raw_parts_mut(self.ptr.add(off) as *mut u16, r.w as usize) };
-            row.fill(colour);
-        }
-    }
 
     /// Queue a refresh of `rect` and return its marker.
     pub fn update(&mut self, rect: Rect, waveform: Waveform, mode: UpdateMode) -> io::Result<u32> {
@@ -231,6 +263,25 @@ impl Framebuffer {
             Err(io::Error::last_os_error())
         } else {
             Ok(())
+        }
+    }
+}
+
+impl Surface for Framebuffer {
+    fn fill(&mut self, rect: Rect, colour: u16) {
+        let Some(r) = rect.clipped() else { return };
+        for y in r.y..r.y + r.h {
+            let off = y as usize * self.stride + r.x as usize * 2;
+            debug_assert!(off + r.w as usize * 2 <= self.len);
+            let row = unsafe { std::slice::from_raw_parts_mut(self.ptr.add(off) as *mut u16, r.w as usize) };
+            row.fill(colour);
+        }
+    }
+
+    fn set(&mut self, x: i32, y: i32, colour: u16) {
+        if (0..SCREEN_W).contains(&x) && (0..SCREEN_H).contains(&y) {
+            let off = y as usize * self.stride + x as usize * 2;
+            unsafe { (self.ptr.add(off) as *mut u16).write(colour) };
         }
     }
 }

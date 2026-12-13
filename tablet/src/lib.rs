@@ -2,3 +2,6 @@
 
 pub mod device;
 pub mod fb;
+pub mod page;
+pub mod proto;
+pub mod text;
