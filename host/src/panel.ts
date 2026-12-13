@@ -30,7 +30,7 @@ const ROW_KEY_H = 3;
 const STACK_KEY_H = 2;
 /** Rows of the writing box for handwriting and symbols, and for drawing. */
 const WRITE_ROWS = 7;
-const DRAW_ROWS = 14;
+const DRAW_ROWS = 11;
 const INPUT_ROWS = 2;
 const CURSOR = "▌";
 
@@ -121,22 +121,27 @@ export type WriterState = {
   title?: string;
 };
 
+/** The drawing and symbol panels have a header row only to say what an answer is for. */
+function hasHeader(w: WriterState): boolean {
+  return (w.mode !== "draw" && w.mode !== "sym") || w.title !== undefined;
+}
+
 function writerHeader(cols: number, w: WriterState): Line {
-  if (w.mode === "draw") return [{ s: w.strokes > 0 ? `Drawing (${w.strokes} strokes). Send shows it to Claude.` : "Draw here. Send shows it to Claude.", b: true }];
   if (w.mode === "fix") return [{ s: "Which character was that stroke?", b: true }];
   const cells = Array<string>(cols).fill(" ");
   const put = (col: number, s: string) => [...s].forEach((c, i) => col + i < cols && (cells[col + i] = c));
   const digitsCol = Math.floor((cols * 2) / 3) + 1;
-  if (w.mode === "abc") {
-    put(0, "letters");
-    put(digitsCol, "digits");
-  } else if (w.mode === "sym") {
-    put(0, "symbols");
+  const strokes = w.mode === "abc";
+  // Over the two halves of the stroke box: what is written in each.
+  if (strokes) {
+    put(0, "abc");
+    put(digitsCol, "123");
   }
-  const middle = w.note ?? w.title ?? (w.strokes > 0 ? "+ drawing" : "");
-  put(9, [...middle].slice(0, digitsCol - 10).join(""));
+  const middle = w.note ?? w.title ?? (w.strokes > 0 && w.mode !== "draw" ? "+ drawing" : "");
+  const from = strokes ? 5 : 0;
+  put(from, [...middle].slice(0, digitsCol - from - 1).join(""));
   // Says what the next letter will be only when that is not the usual lower case.
-  const caps = ["", "Shift", "CAPS"][w.draft.shift]!;
+  const caps = w.mode === "abc" || w.mode === "keys" ? ["", "Shift", "CAPS"][w.draft.shift]! : "";
   put(cols - caps.length, caps);
   return [{ s: cells.join(""), b: true }];
 }
@@ -151,11 +156,13 @@ export function layoutWriter(cols: number, rows: number, w: WriterState): PanelL
   const boxRows = w.mode === "draw" ? DRAW_ROWS : w.mode === "sym" ? SYM_ROWS : w.mode === "keys" ? QWERTY_ROWS : WRITE_ROWS;
   const boxTop = keyRow - boxRows;
   const inputRow = boxTop - INPUT_ROWS;
-  const headerRow = inputRow - 1;
-  const top = headerRow - 1;
+  const header = hasHeader(w);
+  /** -1: no header row. */
+  const headerRow = header ? inputRow - 1 : -1;
+  const top = (header ? headerRow : inputRow) - 1;
   const blocks: Block[] = [
     { k: "rule", row: top },
-    { k: "text", col: 0, row: headerRow, lines: [writerHeader(cols, w), ...inputBlockLines(cols, w.draft.text)] },
+    { k: "text", col: 0, row: header ? headerRow : inputRow, lines: [...(header ? [writerHeader(cols, w)] : []), ...inputBlockLines(cols, w.draft.text)] },
   ];
   // Each key: id, label, width in cells (the last takes what is left), icon.
   type Key = [id: string, label: string, w: number, icon?: string];
@@ -586,7 +593,7 @@ export class Panel {
     if (!w || this.#open || this.#rows === 0) return;
     const l = layoutWriter(this.#cols, this.#rows, w);
     const rows = inputLines(w.draft.text, this.#cols).map((s, i) => ({ row: l.inputRow + i, line: [{ s }] }));
-    if (header) rows.unshift({ row: l.headerRow, line: writerHeader(this.#cols, w) });
+    if (header && l.headerRow >= 0) rows.unshift({ row: l.headerRow, line: writerHeader(this.#cols, w) });
     this.#tablet.send({ t: "panel_rows", rows });
   }
 

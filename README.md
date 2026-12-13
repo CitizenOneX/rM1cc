@@ -78,8 +78,8 @@ Keys act when you lift off. Hold one for over a second and a half to cancel.
 
 ### Writing
 
-- Write one character per stroke in the box: letters on the left, digits on
-  the right of the dashed line. **Help** shows every stroke; the square is
+- Write one character per stroke in the box: letters on the left (under
+  `abc`), digits on the right of the dashed line (under `123`). **Help** shows every stroke; the square is
   where it starts.
 - Stroke right for a space, left for backspace, up for shift (twice for caps
   lock). A tap is a full stop. Sending is always the **Send** key, so a
