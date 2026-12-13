@@ -32,7 +32,7 @@ ok "key login works"
 if $T 'grep -q -- "-s" /etc/default/dropbear' 2>/dev/null; then
   ok "password login is disabled (dropbear -s)"
 else
-  warn "password login is ENABLED again (/etc/default/dropbear has lost -s). See PLAN.md section 3."
+  warn "password login is ENABLED again (/etc/default/dropbear has lost -s). See docs/internals.md."
 fi
 
 os=$($T 'sed -n "s/^IMG_VERSION=//p" /etc/os-release' | tr -d '"')

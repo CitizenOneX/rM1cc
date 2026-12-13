@@ -1,10 +1,89 @@
 # rM1cc
 
-Claude Code on a reMarkable 1. The Mac runs Claude (through the Agent SDK,
-on your Claude subscription login); the tablet is the screen, and you can
-write and draw on it.
+Claude Code on a reMarkable 1.
 
-`PLAN.md` has the design, the device survey, and what is and is not tested.
+Claude runs on a Mac, through the Agent SDK on your own Claude subscription
+login. The tablet is its screen, pen and buttons: replies are laid out as
+pages of text for e-ink, and you answer by handwriting, drawing, writing one
+character per stroke, or tapping an on-screen keyboard. It works over the
+USB cable, or over Wi-Fi with Tailscale.
+
+It is a personal project for one tablet and one Mac. It has only been run on
+a reMarkable 1 with OS 3.29.1.0 and macOS.
+
+| | | |
+|:-:|:-:|:-:|
+| <img src="docs/img/conversation.png" width="250"> | <img src="docs/img/diagram.png" width="250"> | <img src="docs/img/photo.png" width="250"> |
+| A reply: Markdown set as pages of text, no scrolling | A diagram Claude made, shown in the reply | A photograph from the web, in sixteen greys |
+| <img src="docs/img/draw.png" width="250"> | <img src="docs/img/strokes.png" width="250"> | <img src="docs/img/keyboard.png" width="250"> |
+| Write and sketch a prompt by hand; Claude reads the picture | One character per stroke, with the reference card | Or tap a keyboard. Above it, the answer to the sketch |
+| <img src="docs/img/sessions.png" width="250"> | <img src="docs/img/permission.png" width="250"> | <img src="docs/img/menu.png" width="250"> |
+| Resume any Claude Code session on the Mac, or start one | Permission requests and questions become keys | The `...` menu: permission mode, names, earlier prompts |
+
+The pictures are copies of the tablet's framebuffer, not photographs. Session
+names from other projects are blurred.
+
+## What it does
+
+- **Reads well on e-ink.** Replies are parsed from Markdown and paginated;
+  nothing scrolls. Prose is set in a handwriting-style proportional font,
+  code on a fixed grid. Left and Right turn pages.
+- **Pictures.** Images Claude names in a reply are shown in place: line art
+  in black and white, photographs and shaded diagrams in sixteen greys.
+- **Four ways to write.** A big box for handwriting and sketches (sent to
+  Claude as a picture), one-character strokes that can be taught your hand,
+  a symbol page, and an on-screen keyboard.
+- **Sessions.** Resume a session started here or in any other Claude Code
+  client on the Mac, follow one read-only, or start a new one in a project
+  folder. Name sessions, change permission mode, recall earlier prompts.
+- **Start it from the tablet.** Hold two buttons and the Mac starts a
+  session; the same hold hands the screen back to the reMarkable interface.
+- **Sleep.** The power button, or 20 idle minutes, puts the tablet to
+  sleep. Claude carries on working on the Mac and the page is redrawn on
+  waking.
+
+The reMarkable's own software is not modified. Its interface is stopped
+while a session runs and started again afterwards; everything rm1cc
+installs lives in `/home/root/rm1cc`, plus two optional boot services.
+`docs/internals.md` has how it works, what is changed on each machine, and
+how to get out of trouble.
+
+## Setting up
+
+You need a reMarkable 1 reachable over SSH with a key, a Mac with Node 24 or
+newer and Claude Code signed in (`claude` works in a terminal), and a Rust
+toolchain with the `armv7-unknown-linux-musleabihf` target to build the
+tablet program.
+
+1. Give the tablet an SSH key and an alias. With the tablet on USB (it is
+   `10.11.99.1`; the root password is under Settings > Help > Copyrights
+   and licenses), install a key in `/home/root/.ssh/authorized_keys` and add
+   to `~/.ssh/config`:
+
+   ```
+   Host rm1
+     HostName 10.11.99.1
+     User root
+     IdentityFile ~/.ssh/<your key>
+     IdentitiesOnly yes
+   ```
+
+2. Install the Mac side: `cd host && npm install`.
+3. Build and install the tablet side:
+
+   ```
+   tools/build-tablet.sh
+   tools/deploy.sh rm1cc
+   tools/deploy.sh launch
+   ```
+
+4. Check: `tools/doctor.sh`. It changes nothing, and says what is missing.
+   It also warns if password logins are still allowed on the tablet or
+   automatic updates are on; `docs/internals.md` says how to deal with both.
+5. Run `./rm1cc`.
+
+rm1cc never uses an API key: `ANTHROPIC_API_KEY` is removed from Claude's
+environment, so the session runs on the subscription login.
 
 ## Use
 
@@ -86,8 +165,7 @@ Written (not drawn) text that starts with a slash is a command: `/rename
 [name]`, `/sessions` (back to the list), `/mode`, `/stop`, `/quit`, and any
 command the session itself knows, such as a skill or `/compact`.
 
- Sessions start in Auto;
-`RM1CC_MODE=default` starts them in Manual.
+Sessions start in Auto; `RM1CC_MODE=default` starts them in Manual.
 
 When Claude asks permission or asks a question, the answers appear as keys.
 You can also answer in the terminal; whichever comes first counts. A
@@ -98,8 +176,8 @@ Keys act when you lift off. Hold one for over a second and a half to cancel.
 ### Writing
 
 - Write one character per stroke in the box: letters on the left (under
-  `abc`), digits on the right of the dashed line (under `123`). **Help** shows every stroke; the square is
-  where it starts.
+  `abc`), digits on the right of the dashed line (under `123`). **Help**
+  shows every stroke; the square is where it starts.
 - Stroke right for a space, left for backspace, up for shift (twice for caps
   lock). A tap is a full stop. Sending is always the **Send** key, so a
   misread stroke can never send a half-written prompt.
@@ -221,5 +299,6 @@ Useful when something looks wrong:
 ```
 host/     TypeScript: the Claude session, layout, panels, the link to the tablet
 tablet/   Rust: the renderer, handwriting recognition, test tools
-tools/    build, deploy, launch (runs on the tablet), doctor
+tools/    build, deploy, launch (runs on the tablet), doctor, setup scripts
+docs/     internals.md, and the pictures above
 ```
