@@ -15,6 +15,9 @@ const FULL_EVERY = 6;
 
 export type ViewState = { status: string; rows: Row[] };
 
+/** Stands for a row whose on-screen contents are not known (a prompt was drawn over it). */
+const UNKNOWN: Row = { line: [{ s: "\u0000" }] };
+
 export class View {
   #tablet: Tablet;
   #source: () => ViewState;
@@ -34,11 +37,18 @@ export class View {
   #nextId = 1;
   #stats = { updates: 0, tabletMs: 0, roundTripMs: 0 };
   #sentAt = 0;
+  #reserved = 0;
+  #covered = 0;
 
-  constructor(tablet: Tablet, source: () => ViewState, wf: PageWaveform = "a2") {
+  /**
+   * `reserved` rows at the bottom of the grid are left for the soft-key
+   * panel and never used for the transcript.
+   */
+  constructor(tablet: Tablet, source: () => ViewState, wf: PageWaveform = "a2", reserved = 0) {
     this.#tablet = tablet;
     this.#source = source;
     this.#wf = wf;
+    this.#reserved = reserved;
     tablet.on("message", (m) => {
       if (m.t === "ack") {
         this.#inFlight = false;
@@ -48,7 +58,8 @@ export class View {
         if (this.#dirty) this.#flush();
       } else if (m.t === "hello") {
         // Sent at start-up and after a size change: everything is redrawn.
-        this.#gridRows = m.rows;
+        this.#gridRows = m.rows - this.#reserved;
+        this.#covered = 0;
         this.#shown = null;
         this.invalidate();
       } else if (m.t === "key") {
@@ -62,6 +73,29 @@ export class View {
   invalidate(): void {
     this.#dirty = true;
     if (!this.#inFlight) this.#flush();
+  }
+
+  /**
+   * A prompt now hides the bottom `rows` rows of the page (0: nothing is
+   * hidden any more). Hidden rows are not sent; when they are uncovered
+   * they are drawn again.
+   */
+  setCovered(rows: number): void {
+    this.#covered = rows;
+    this.#forgetCovered();
+    this.invalidate();
+  }
+
+  #forgetCovered(): void {
+    const shown = this.#shown;
+    if (!shown) return;
+    for (let i = this.#gridRows - this.#covered; i < shown.rows.length; i++) shown.rows[i] = UNKNOWN;
+  }
+
+  /** Redraw the whole screen with a cleanup flash. */
+  redraw(): void {
+    this.#shown = null;
+    this.invalidate();
   }
 
   /** Jump to what is currently the last page (e.g. a prompt just sent) and stay there. */
@@ -93,7 +127,8 @@ export class View {
     if (!this.#shown || this.#shown.page !== page) {
       const first = this.#shown === null;
       if (!first) this.#turns += 1;
-      this.#shown = { page, rows: want, status: statusKey };
+      this.#shown = { page, rows: [...want], status: statusKey };
+      this.#forgetCovered();
       this.#send({
         t: "page",
         id: this.#nextId++,
@@ -108,7 +143,8 @@ export class View {
 
     const patch: PatchRow[] = [];
     const have = this.#shown.rows;
-    for (let i = 0; i < Math.max(want.length, have.length); i++) {
+    const visible = this.#gridRows - this.#covered;
+    for (let i = 0; i < Math.min(visible, Math.max(want.length, have.length)); i++) {
       const a = want[i];
       const b = have[i];
       if (JSON.stringify(a) === JSON.stringify(b)) continue;
@@ -118,7 +154,12 @@ export class View {
     }
     const statusChanged = statusKey !== this.#shown.status;
     if (patch.length === 0 && !statusChanged) return;
-    this.#shown = { page, rows: want, status: statusKey };
+    this.#shown = { page, rows: [...want], status: statusKey };
+    for (let i = visible; i < Math.max(want.length, have.length); i++) {
+      // Still hidden: keep whatever we knew (or did not know) about it.
+      if (have[i] !== undefined) this.#shown.rows[i] = have[i]!;
+      else delete this.#shown.rows[i];
+    }
     this.#send({
       t: "patch",
       id: this.#nextId++,

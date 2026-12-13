@@ -282,7 +282,7 @@ export function transcriptRows(items: Item[], width: number): Row[] {
       // Notes (tool calls and the like) are one line, cut to fit.
       const chars = [...plain(item.markdown.replaceAll("\n", " "))];
       const body = chars.length > width - 2 ? chars.slice(0, width - 3).join("") + "…" : chars.join("");
-      rows.push({ line: [text("⚙ "), text(body, { u: true })] });
+      rows.push({ line: [text("▸ "), text(body, { u: true })] });
     } else {
       rows.push(...markdownRows(item.markdown, width));
     }

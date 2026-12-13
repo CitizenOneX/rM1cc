@@ -81,10 +81,32 @@ pub enum HostMsg {
         #[serde(default)]
         wf: PageWaveform,
     },
+    /// The panel at the bottom of the screen: soft keys, and above them
+    /// (when a prompt is open) some text. It covers the content grid from
+    /// `top_row` down and stays there across page turns until replaced.
+    /// `top_row` equal to the grid's row count removes it. No ack is sent.
+    Panel {
+        top_row: i32,
+        #[serde(default)]
+        blocks: Vec<Block>,
+        #[serde(default)]
+        keys: Vec<SoftKey>,
+    },
     Bye {
         #[serde(default)]
         reason: String,
     },
+}
+
+/// A touch target, positioned on the content grid like a block.
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+pub struct SoftKey {
+    pub id: String,
+    pub label: String,
+    pub col: i32,
+    pub row: i32,
+    pub w: i32,
+    pub h: i32,
 }
 
 /// New contents for one row of the content grid: runs of text, a rule, or
@@ -113,6 +135,8 @@ pub enum TabletMsg<'a> {
     },
     /// A hardware button was pressed and released.
     Key { key: &'a str },
+    /// A soft key was tapped (finger or pen); `key` is its id.
+    Tap { key: &'a str },
     /// A page was drawn; `ms` is request-to-refresh-complete.
     Ack { id: u32, draw_ms: u32, refresh_ms: u32 },
     Log { msg: String },

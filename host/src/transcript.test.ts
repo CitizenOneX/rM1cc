@@ -54,8 +54,8 @@ test("notes sit between pieces of a reply", () => {
     "",
     "Looking.",
     "",
-    "⚙ Bash: ls -la /a/very/long/p…",
-    "⚙ Read: file.txt",
+    "▸ Bash: ls -la /a/very/long/p…",
+    "▸ Read: file.txt",
     "",
     "Done.",
   ]);
