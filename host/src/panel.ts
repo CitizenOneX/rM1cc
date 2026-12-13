@@ -327,6 +327,8 @@ export class Panel {
   setLive(live: boolean): void {
     if (live === this.#live) return;
     this.#live = live;
+    // Leaving a session closes its writing panel; what was written is kept.
+    if (!live && this.#writer && !this.#answer) this.#writer = null;
     if (this.#open || !this.#writer) this.#send();
   }
 
@@ -357,13 +359,13 @@ export class Panel {
    * or the signal aborts. A prompt being drafted is put aside and comes
    * back afterwards.
    */
-  compose(title: string, signal?: AbortSignal): Promise<string | null> {
+  compose(title: string, signal?: AbortSignal, initial = ""): Promise<string | null> {
     if (this.#answer) this.#endAnswer(null);
     if (signal?.aborted) return Promise.resolve(null);
     this.#last = null;
     return new Promise((resolve) => {
       this.#answer = { resolve, saved: this.#draft };
-      this.#draft = { text: "", shift: 0 };
+      this.#draft = { text: initial, shift: 0 };
       this.#writer = { mode: "abc", draft: this.#draft, strokes: this.#strokes, title };
       signal?.addEventListener("abort", () => this.#answer?.resolve === resolve && this.#endAnswer(null), { once: true });
       if (!this.#open) this.#send();

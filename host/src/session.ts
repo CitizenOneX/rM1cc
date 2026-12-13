@@ -40,7 +40,7 @@ export type PermissionRequest = {
 
 export type SessionEvents = {
   /** Session is up. `credential` is the SDK's reported credential source. */
-  onReady(info: { model: string; credential: string; permissionMode: string; cwd: string; sessionId: string }): void;
+  onReady(info: { model: string; credential: string; permissionMode: string; cwd: string; sessionId: string; slashCommands: string[] }): void;
   /** A piece of assistant text as it is generated. */
   onText(delta: string): void;
   /** Claude started a tool call (before any permission decision). */
@@ -187,6 +187,7 @@ export class Session {
               permissionMode: msg.permissionMode,
               cwd: msg.cwd,
               sessionId: msg.session_id,
+              slashCommands: msg.slash_commands ?? [],
             });
           }
           break;

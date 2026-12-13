@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { homedir } from "node:os";
 import { test } from "node:test";
-import { ago, place, repoPlace, tail, tilde } from "./sessions.ts";
+import { ago, kebab, namePrefix, place, repoPlace, tail, tilde } from "./sessions.ts";
 
 test("ages, folder tails and project names", () => {
   const now = 1_000_000_000_000;
@@ -19,4 +19,12 @@ test("ages, folder tails and project names", () => {
   assert.equal(repoPlace("/p/rM1cc/main/.git", "/p/rM1cc/m12-remote"), "rM1cc / m12-remote");
   assert.equal(repoPlace("/srv/thing.git", "/work/thing-wt"), "thing / thing-wt");
   assert.equal(place("/nonexistent/folder/name"), "name");
+});
+
+test("session names: hyphenated lower case, with a machine and repository prefix", () => {
+  assert.equal(kebab("Sine and cosine plot!"), "sine-and-cosine-plot");
+  assert.equal(kebab("  Fix the  Login_flow (again) ", 3), "fix-the-login");
+  assert.equal(kebab("mini-rm1cc-new feature"), "mini-rm1cc-new-feature");
+  assert.equal(kebab("—"), "");
+  assert.match(namePrefix("/nonexistent/some-repo"), /^[a-z0-9-]+-some-repo-$/);
 });

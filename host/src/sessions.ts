@@ -3,9 +3,9 @@
 
 import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, hostname } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
-import { getSessionMessages, listSessions } from "@anthropic-ai/claude-agent-sdk";
+import { getSessionInfo, getSessionMessages, listSessions, renameSession } from "@anthropic-ai/claude-agent-sdk";
 
 /** `label` and `sub` are the two lines of the tablet's list entry; `plain` is a terminal line. */
 export type Start = {
@@ -152,6 +152,47 @@ function textOf(message: unknown): string {
     .filter((b): b is { type: "text"; text: string } => b?.type === "text" && typeof b.text === "string")
     .map((b) => b.text)
     .join("\n\n");
+}
+
+/** Lower-case words joined by hyphens: "Sine and cosine plot" -> "sine-and-cosine-plot". */
+export function kebab(text: string, maxWords = Infinity): string {
+  return text
+    .normalize("NFKD")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim()
+    .split(" ")
+    .filter(Boolean)
+    .slice(0, maxWords)
+    .join("-");
+}
+
+/**
+ * How this computer is named at the start of session names
+ * ("mini-rm1cc-..."): the one line of ~/.config/rm1cc/machine if there is
+ * one, or else the host name.
+ */
+export function machineName(): string {
+  const file = join(homedir(), ".config", "rm1cc", "machine");
+  const set = existsSync(file) ? kebab(readFileSync(file, "utf8")) : "";
+  return set || kebab(hostname().split(".")[0] ?? "") || "mac";
+}
+
+/** The start of a session name for work in `cwd`: machine and repository, "mini-rm1cc-". */
+export function namePrefix(cwd: string): string {
+  return `${machineName()}-${kebab(place(cwd).split(" / ")[0]!)}-`;
+}
+
+/** What a session is called now: the name it was given, or else Claude's summary. "" if it is not stored yet. */
+export async function sessionTitle(sessionId: string, dir: string): Promise<{ title: string; named: boolean }> {
+  const info = await getSessionInfo(sessionId, { dir }).catch(() => undefined);
+  const named = (info?.customTitle ?? "").trim();
+  return { title: named || (info?.summary ?? "").replace(/\s+/g, " ").trim(), named: named !== "" };
+}
+
+/** Give a session a name, as /rename does. */
+export function nameSession(sessionId: string, title: string, dir: string): Promise<void> {
+  return renameSession(sessionId, title, { dir });
 }
 
 /** PNG pictures attached to a stored message (drawings sent from the tablet, pasted screenshots). */

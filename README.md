@@ -44,7 +44,7 @@ tools/doctor.sh
 | Left / Right buttons | Turn pages. `2/5 ▶` in the corner means there is more to read |
 | **Input**, or the Home button | Open or close the writing panel (it opens ready for drawing) |
 | **Stop** | Shown only while Claude is working: stop it. During a prompt, dismiss it (denies a permission request) |
-| **...** | Refresh the screen if it has ghosting, or change the permission mode: Auto, Manual, Accept edits, Plan |
+| **...** | Refresh the screen if it has ghosting; name the session; go back to the session list; change the permission mode: Auto, Manual, Accept edits, Plan |
 
 These keys appear once a session is open (not on the start list). A new
 session opens with the writing panel already up.
@@ -54,7 +54,20 @@ show the end of the page (the newest text), and the whole page comes back
 when the panel closes. A session opened read-only keeps its two keys,
 **Back to list** and **Take over**, in the bottom row so nothing is hidden.
 
-The status bar shows the permission mode. Sessions start in Auto;
+The status bar shows the session's name (Claude's summary until you name
+it, the repository before that) and the permission mode.
+
+**Name this session** offers `machine-repository-topic` built from Claude's
+summary, or a box to write your own with `machine-repository-` already in
+it; spaces become hyphens. The machine part is the one line of
+`~/.config/rm1cc/machine`, or else the host name. The name is stored the way
+`/rename` stores it, so it shows in the list and in other Claude clients.
+
+Written (not drawn) text that starts with a slash is a command: `/rename
+[name]`, `/sessions` (back to the list), `/mode`, `/stop`, `/quit`, and any
+command the session itself knows, such as a skill or `/compact`.
+
+ Sessions start in Auto;
 `RM1CC_MODE=default` starts them in Manual.
 
 When Claude asks permission or asks a question, the answers appear as keys.
