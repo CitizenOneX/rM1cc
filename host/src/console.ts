@@ -33,8 +33,9 @@ import type { PermissionRequest } from "./session.ts";
 import { Panel, SOFT_ROWS, listRoom } from "./panel.ts";
 import type { Choice, Prompt } from "./panel.ts";
 import type { TabletMsg } from "./proto.ts";
+import { recent, remember } from "./prompts.ts";
 import { Coverage, Measure } from "./glyphs.ts";
-import { history, kebab, namePrefix, topicWords, nameSession, place, rememberOwn, sessionFile, sessionStamp, sessionTitle, starts, tilde } from "./sessions.ts";
+import { ago, history, kebab, namePrefix, topicWords, nameSession, place, rememberOwn, sessionFile, sessionStamp, sessionTitle, starts, tilde } from "./sessions.ts";
 import { loadImage, pngBitmap } from "./image.ts";
 import { setPictures } from "./layout.ts";
 import { strokesToPng } from "./png.ts";
@@ -336,6 +337,7 @@ let toList = false;
 
 /** The status bar's left side: the session's name and what is happening. (The mode is on the right, by the page count.) */
 function statusLine(): string {
+  if (listHeading) return listHeading;
   if (!live) return tabletStatus;
   const rest = tabletStatus;
   // The name gives way first: the mode, the page count and the state must stay readable.
@@ -413,6 +415,66 @@ function note(text: string): void {
   view?.invalidate();
 }
 
+/**
+ * Show the prompts sent before (from any session), a page at a time; a tap
+ * puts one in the writing panel, to change or send.
+ */
+async function earlierPrompts(): Promise<void> {
+  if (!panel || !view) return;
+  const all = recent();
+  if (all.length === 0) return note("No earlier prompts yet (drawings are not kept).");
+  const room = listRoom(gridRows);
+  const pages = Math.ceil(all.length / room);
+  let page = 0;
+  let picked: string | null = null;
+  menuOpen = true; // the `...` key closes this too
+  view.keysElsewhere = true;
+  for (;;) {
+    listHeading = "Earlier prompts";
+    listPages = `${page + 1}/${pages}`;
+    view.invalidate();
+    const turned = new AbortController();
+    const onKey = (m: TabletMsg) => {
+      if (m.t !== "key" || (m.key !== "left" && m.key !== "right")) return;
+      const next = page + (m.key === "left" ? -1 : 1);
+      if (next < 0 || next >= pages) return;
+      page = next;
+      turned.abort();
+    };
+    tablet?.on("message", onKey);
+    const choice = await panel.choose(
+      {
+        title: "",
+        body: "",
+        layout: "stack",
+        fill: true,
+        choices: all.slice(page * room, (page + 1) * room).map((e, i) => ({
+          id: String(page * room + i),
+          label: e.text.replace(/\s+/g, " "),
+          sub: Date.now() - e.at < 90_000 ? "just now" : `${ago(e.at)} ago`,
+          left: true,
+        })),
+        foot: [...(pages > 1 ? [{ id: "prev", label: page > 0 ? "<" : "" }] : []), { id: "close", label: "Close" }, ...(pages > 1 ? [{ id: "next", label: page < pages - 1 ? ">" : "" }] : [])],
+      },
+      turned.signal,
+    );
+    tablet?.off("message", onKey);
+    if (turned.signal.aborted) continue;
+    if (choice === "prev" || choice === "next") {
+      page = Math.min(pages - 1, Math.max(0, page + (choice === "prev" ? -1 : 1)));
+      continue;
+    }
+    if (choice !== null && /^\d+$/.test(choice)) picked = all[Number(choice)]?.text ?? null;
+    break;
+  }
+  menuOpen = false;
+  view.keysElsewhere = false;
+  listHeading = null;
+  listPages = null;
+  view.invalidate();
+  if (picked !== null) panel.write(picked);
+}
+
 let menuOpen = false;
 /** The `...` key: the things that are rarely wanted. */
 async function menu(): Promise<void> {
@@ -429,6 +491,7 @@ async function menu(): Promise<void> {
       ...(live
         ? [
             { id: "", label: "Session", heading: true },
+            { id: "prompts", label: "Earlier prompts" },
             { id: "rename", label: "Name this session" },
             { id: "list", label: "Back to the session list" },
             { id: "", label: "Permission mode", heading: true },
@@ -441,6 +504,7 @@ async function menu(): Promise<void> {
   });
   menuOpen = false;
   if (choice === "refresh") view?.redraw();
+  else if (choice === "prompts") await earlierPrompts();
   else if (choice === "rename") await renameFlow();
   else if (choice === "list") await backToList();
   else if (choice?.startsWith("mode:")) setMode(choice.slice(5) as PermissionMode);
@@ -488,6 +552,8 @@ const PICTURE_ROWS = 16;
 const DRAWING_ROWS = 6;
 /** The tablet's text cell and grid width, once it has said hello. */
 let cell: { w: number; h: number; cols: number } | null = null;
+/** While a list covers a session's page: its heading, for the status bar. */
+let listHeading: string | null = null;
 /** While the start list is showing: its page count, for the status bar. */
 let listPages: string | null = null;
 /** The tablet's grid height, for how long a list fits; a guess until it says. */
@@ -754,6 +820,7 @@ function handleLine(text: string, images: Buffer[] = []): void {
   if (text.startsWith("/") && !slashCommands.has(text.slice(1).split(/\s/)[0]!)) {
     return note(`Unknown command ${text.split(/\s/)[0]}. rm1cc's own: /rename /sessions /mode /stop /quit`);
   }
+  remember(text);
   outstanding++;
   setBusy(true);
   addUser(text, images);

@@ -57,7 +57,7 @@ tools/doctor.sh
 | Left / Right buttons | Turn pages. `2/5 ▶` in the corner means there is more to read |
 | **Input**, or the Home button | Open or close the writing panel (it opens ready for drawing) |
 | **Stop** | Shown only while Claude is working: stop it. During a prompt, dismiss it (denies a permission request) |
-| **...** | Refresh the screen if it has ghosting; name the session; go back to the session list; change the permission mode: Auto, Manual, Accept edits, Plan |
+| **...** | Refresh the screen if it has ghosting; find an earlier prompt; name the session; go back to the session list; change the permission mode: Auto, Manual, Accept edits, Plan |
 
 These keys appear once a session is open (not on the start list). A new
 session opens with the writing panel already up.
@@ -69,6 +69,12 @@ when the panel closes. A session opened read-only keeps its two keys,
 
 The status bar shows the session's name (Claude's summary until you name
 it, the repository before that) and the permission mode.
+
+**Earlier prompts** lists the prompts sent before, from any session, newest
+first (Left and Right turn the page). Tap one to put it in the writing
+panel, where it can be changed or sent as it is. Only typed text is kept
+(in `~/.config/rm1cc/prompts` on the Mac): a prompt that was a drawing
+alone is not there.
 
 **Name this session** offers `machine-repository-topic` built from Claude's
 summary, or a box to write your own with `machine-repository-` already in

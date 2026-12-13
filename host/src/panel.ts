@@ -398,6 +398,16 @@ export class Panel {
     if (this.#open || !this.#writer) this.#send();
   }
 
+  /** Open the writing panel with this text in it, to change or send. Replaces what was being written. */
+  write(text: string): void {
+    if (this.#open || this.#answer) return;
+    this.#last = null;
+    this.#draft.text = text;
+    this.#draft.shift = 0;
+    this.#writer = { mode: this.#textMode, draft: this.#draft, strokes: this.#strokes };
+    this.#send();
+  }
+
   /** Open or close the writing panel. What was written is kept. */
   toggleWriter(): void {
     // Not under a question: the change would only show, unasked, once it was answered.
