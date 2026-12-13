@@ -116,6 +116,22 @@ export async function createCloud(title: string, note: string): Promise<string> 
   return id;
 }
 
+/**
+ * Give a cloud session a new title, as claude.ai does when one is renamed
+ * there. (The worker's own rename request answers "ok" and changes nothing
+ * the service shows.)
+ */
+export async function retitle(id: string, title: string): Promise<void> {
+  const r = await fetch(`${API}/v1/sessions/${id.replace(/^cse_/, "session_")}`, {
+    method: "PATCH",
+    headers: { ...headers(), "anthropic-beta": "ccr-byoc-2025-07-29" },
+    body: JSON.stringify({ title }),
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!r.ok) throw new Error(`the service refused (HTTP ${r.status})`);
+  cloudList = null;
+}
+
 /** Attach to the shared session `id` as a client. `from`: the last event already seen, to continue after it. */
 export function attach(id: string, prompt: AsyncIterable<SDKUserMessage>, canUseTool: CanUseTool, from = 0): Query {
   const base = `${API}/v1/code/sessions/${id}`;

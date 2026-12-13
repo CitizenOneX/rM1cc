@@ -29,7 +29,7 @@ import { join, relative, resolve } from "node:path";
 import { homedir } from "node:os";
 import type { PermissionMode, PermissionResult } from "@anthropic-ai/claude-agent-sdk";
 import { ApiKeyCredentialError, Session, SURFACE_NOTE } from "./session.ts";
-import { createCloud } from "./shared.ts";
+import { createCloud, retitle } from "./shared.ts";
 import type { PermissionRequest } from "./session.ts";
 import { Panel, SOFT_ROWS, listRoom } from "./panel.ts";
 import type { Choice, Prompt } from "./panel.ts";
@@ -357,9 +357,14 @@ function statusLine(): string {
   return shown ? `${shown} · ${rest}` : rest;
 }
 
+/** The session runs at Anthropic: its id says so, and nothing on this Mac records it. */
+const inCloud = (): boolean => sharedId?.startsWith("cse_") ?? false;
+/** The name a cloud session is started with (cloud-14dec-0312): a placeholder, not one somebody chose. */
+const CLOUD_DEFAULT = /^cloud-\d+[a-z]{3}-\d{4}$/;
+
 /** Look the session's name up again (Claude names it after the first exchange). */
 async function refreshTitle(): Promise<void> {
-  if (!sessionId || named) return;
+  if (!sessionId || named || inCloud()) return;
   const now = await sessionTitle(sessionId, cwd);
   if (now && now !== title) {
     title = now;
@@ -373,7 +378,8 @@ async function rename(name: string): Promise<void> {
   if (!tidy) return;
   if (!sessionId) return note("A new session can be named after its first message.");
   try {
-    await nameSession(sessionId, tidy, cwd);
+    if (inCloud()) await retitle(sharedId!, tidy);
+    else await nameSession(sessionId, tidy, cwd);
     title = tidy;
     named = true;
     note(`Session named ${tidy}`);
@@ -386,12 +392,12 @@ async function rename(name: string): Promise<void> {
 async function renameFlow(): Promise<void> {
   if (!panel) return;
   if (!sessionId) return note("A new session can be named after its first message.");
-  const prefix = namePrefix(cwd);
+  const prefix = inCloud() ? "cloud-" : namePrefix(cwd);
   await refreshTitle();
   // A title already in lower-case-with-hyphens is a name someone gave it;
   // anything else is Claude's summary, offered as a few words after the prefix.
-  const isName = title !== "" && kebab(title) === title && title.includes("-");
-  const topic = isName ? "" : topicWords(title);
+  const isName = title !== "" && kebab(title) === title && title.includes("-") && !CLOUD_DEFAULT.test(title);
+  const topic = isName || CLOUD_DEFAULT.test(title) ? "" : topicWords(title);
   const suggestion = topic ? prefix + topic : "";
   const choice = await panel.choose({
     title: "Name this session",

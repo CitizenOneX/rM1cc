@@ -122,6 +122,11 @@ The same stream, with the worker in a container at Anthropic
   [], outcomes: [], append_system_prompt}}` starts one; the answer holds
   `session.id` (`cse_...`), which `rc.mjs` and `--join=` accept. It is
   ready in a few seconds. `append_system_prompt` does reach Claude.
+- **Renaming:** `PATCH /v1/sessions/session_<same suffix as the cse_ id>`
+  with `{title}` and the header `anthropic-beta: ccr-byoc-2025-07-29`.
+  Without the header it is 405; `/v1/code/sessions/{id}` takes no PATCH.
+  The SDK client's `renameSession()` control request is answered "ok" by
+  the worker and changes nothing the service shows.
 - A session idle for some minutes answers a new prompt without anything
   special.
 - It ran a Bash command without asking, whatever `permission_mode` was
