@@ -34,6 +34,9 @@ test("soft keys fill the bottom rows; a prompt stacks above them", () => {
   const idle = layoutPanel(48, 29, "idle", null);
   assert.equal(idle.top_row, 27);
   assert.deepEqual(idle.keys.map((k) => [k.id, k.col, k.w]), [["write", 6, 36], ["menu", 42, 6]]);
+  // A gap in a stack is one blank row; a heading is a blank row and a line of text.
+  const menu = { title: "Display", body: "", layout: "stack" as const, choices: [{ id: "a", label: "A" }, { id: "", label: "Modes", heading: true }, { id: "b", label: "B" }, { id: "", label: "", gap: true }, { id: "c", label: "Close" }] };
+  assert.deepEqual(layoutPanel(48, 29, "idle", { spec: menu, seq: 1 }).keys.slice(2).map((k) => [k.id, k.row]), [["p1:a", 18], ["p1:b", 22], ["p1:c", 25]]);
   // Before there is a session (the start list), there are no keys to tap.
   assert.deepEqual(layoutPanel(48, 29, "none", null).keys, []);
   // Stop appears while Claude works, and Input stays where it was.
@@ -124,7 +127,7 @@ test("the writing panel: keys under the box, symbols replace the box", () => {
   assert.equal(abc.top_row, 16);
   assert.deepEqual(abc.keys.map((k) => k.id), ["w:close", "w:sym", "w:draw", "w:help", "w:fix", "w:back", "w:space", "w:send"]);
   const header = abc.blocks[1]!;
-  assert.ok(header.k === "text" && header.lines[0]![0]!.s.endsWith("Abc") && header.lines[0]![0]!.s.startsWith("letters"));
+  assert.ok(header.k === "text" && header.lines[0]![0]!.s.endsWith("Shift") && header.lines[0]![0]!.s.startsWith("letters"));
 
   const sym = layoutWriter(48, 29, { mode: "sym", draft: { text: "", shift: 0 }, strokes: 0 });
   assert.equal(sym.ink, undefined);

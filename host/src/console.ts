@@ -326,12 +326,13 @@ async function menu(): Promise<void> {
   if (!panel || panel.promptOpen || panel.writing) return;
   menuOpen = true;
   const choice = await panel.choose({
-    title: "Options",
+    title: "Display",
     layout: "stack",
     body: "",
     choices: [
       { id: "refresh", label: "Refresh the screen" },
       ...(live ? [{ id: "", label: "Permission mode", heading: true }, ...MODES.map((m) => ({ id: `mode:${m}`, label: m === mode ? `${modeName(m)} (in use)` : modeName(m) }))] : []),
+      { id: "", label: "", gap: true },
       { id: "close", label: "Close" },
     ],
   });
