@@ -1,0 +1,25 @@
+#!/bin/sh
+# Runs ON THE TABLET (deployed to /home/root/rm1cc/launch).
+# Stops xochitl, runs one of our binaries as a transient unit, and restarts
+# xochitl however that binary ends. Nothing is written to the root filesystem.
+#
+# xochitl.service allows only 4 starts per 10 minutes. Past that, a start
+# fails and its OnFailure handler reboots the tablet, so the start counter is
+# cleared with reset-failed before every restart.
+# Usage: launch <binary> [args...]
+# RM1CC_MAX_SEC, if set, kills the binary after that many seconds (a safety
+# net for unattended test runs). Unset means no limit; note that systemd
+# treats RuntimeMaxSec=0 as "expire immediately", not "no limit".
+BIN="$1"; shift
+DIR=/home/root/rm1cc
+[ -x "$DIR/$BIN" ] || { echo "launch: no such binary: $DIR/$BIN" >&2; exit 1; }
+systemctl stop xochitl
+systemd-run --unit=rm1cc --pipe --wait --collect --quiet \
+    -p RuntimeMaxSec="${RM1CC_MAX_SEC:-infinity}" \
+    -p ExecStopPost='/bin/sh -c "systemctl reset-failed xochitl; systemctl --no-block start xochitl"' \
+    "$DIR/$BIN" "$@"
+RC=$?
+[ $RC -eq 0 ] || echo "launch: $BIN ended with status $RC (see: journalctl -u rm1cc)" >&2
+# Belt and braces: if the unit never started, ExecStopPost never ran.
+systemctl is-active --quiet xochitl || { systemctl reset-failed xochitl; systemctl start xochitl; }
+exit $RC
