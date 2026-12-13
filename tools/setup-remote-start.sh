@@ -7,6 +7,9 @@
 # On the Mac:
 #   - ~/.config/rm1cc/nudge             runs tools/mac-nudge.sh of this checkout
 #   - ~/.ssh/authorized_keys            the tablet's key, allowed to run only that
+#   - ~/Library/LaunchAgents/dev.rm1cc.host.plist
+#                                       runs tools/mac-host.sh when asked; it does
+#                                       not run at login or by itself
 # On the tablet:
 #   - /home/root/.ssh/id_rm1cc          the tablet's key (made if missing)
 #   - /home/root/rm1cc/{starter,nudge,mac.conf,rm1cc-starter.service}
@@ -21,11 +24,15 @@ HERE="$(cd "$(dirname "$0")/.." && pwd)"
 T="ssh -o BatchMode=yes $HOST"
 AUTH="$HOME/.ssh/authorized_keys"
 MARK="rm1cc-tablet"
+LABEL=dev.rm1cc.host
+PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 
 if [ "${1:-}" = "--remove" ]; then
     $T 'systemctl disable --now rm1cc-starter 2>/dev/null; rm -f /etc/systemd/system/rm1cc-starter.service; systemctl daemon-reload; rm -f /home/root/rm1cc/starter /home/root/rm1cc/nudge /home/root/rm1cc/rm1cc-starter.service' || true
     [ -f "$AUTH" ] && { grep -v " $MARK\$" "$AUTH" > "$AUTH.new" || true; mv "$AUTH.new" "$AUTH"; chmod 600 "$AUTH"; }
-    rm -f "$HOME/.config/rm1cc/nudge"
+    rm -f "$HOME/.config/rm1cc/nudge" "$HOME/.config/rm1cc/host" "$HOME/.config/rm1cc/from"
+    launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
+    rm -f "$PLIST"
     echo "removed (the tablet keeps its key and mac.conf)"
     exit 0
 fi
@@ -43,11 +50,33 @@ PUB=$($T '[ -f /home/root/.ssh/id_rm1cc ] || dropbearkey -t ed25519 -f /home/roo
 mkdir -p "$HOME/.config/rm1cc" "$HOME/.ssh"
 printf '#!/bin/sh\nexec "%s/tools/mac-nudge.sh"\n' "$HERE" > "$HOME/.config/rm1cc/nudge"
 chmod 755 "$HOME/.config/rm1cc/nudge"
+# A copy in the home folder: launchd may not run a script straight off another volume.
+sed "s|^HERE=.*|HERE='$HERE'|" "$HERE/tools/mac-host.sh" > "$HOME/.config/rm1cc/host"
+chmod 755 "$HOME/.config/rm1cc/host"
 touch "$AUTH"; chmod 600 "$AUTH"
 grep -v " $MARK\$" "$AUTH" > "$AUTH.new" || true
 printf 'command="%s/.config/rm1cc/nudge",restrict %s %s\n' "$HOME" "$PUB" "$MARK" >> "$AUTH.new"
 mv "$AUTH.new" "$AUTH"; chmod 600 "$AUTH"
 echo "Mac: the tablet's key may run ~/.config/rm1cc/nudge and nothing else"
+
+# The host itself is started by launchd in the desktop session, on request.
+mkdir -p "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
+cat > "$PLIST" <<PLIST_END
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>$LABEL</string>
+  <key>ProgramArguments</key>
+  <array><string>/bin/sh</string><string>$HOME/.config/rm1cc/host</string></array>
+  <key>RunAtLoad</key><false/>
+  <key>StandardOutPath</key><string>$HOME/Library/Logs/rm1cc.log</string>
+  <key>StandardErrorPath</key><string>$HOME/Library/Logs/rm1cc.log</string>
+</dict>
+</plist>
+PLIST_END
+launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
+launchctl bootstrap "gui/$(id -u)" "$PLIST" && echo "Mac: launch agent $LABEL installed (starts only when the tablet asks)"
 
 put "$BIN" starter 755
 put "$HERE/tools/tablet-nudge" nudge 755

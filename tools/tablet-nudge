@@ -14,11 +14,12 @@ for addr in $MAC_ADDRS; do
     ts:*)
         [ -x "$DIR/tailscale/tailscale" ] || continue
         name="${addr#ts:}"
-        out=$(timeout 15 dbclient -y -i "$KEY" -J "$DIR/tailscale/tailscale --socket=$DIR/tailscale/tailscaled.sock nc $name 22" "$MAC_USER@$name" 2>&1) ;;
+        out=$(timeout 15 dbclient -T -y -i "$KEY" -J "$DIR/tailscale/tailscale --socket=$DIR/tailscale/tailscaled.sock nc $name 22" "$MAC_USER@$name" 2>&1) ;;
     *)
         # Quick check first: dbclient has no connect timeout of its own.
-        nc -z -w 3 "$addr" 22 2>/dev/null || continue
-        out=$(timeout 15 dbclient -y -i "$KEY" "$MAC_USER@$addr" 2>&1) ;;
+        # (BusyBox nc: no -z or -w, so read the server's greeting instead.)
+        echo | timeout 4 nc "$addr" 22 2>/dev/null | grep -q "^SSH-" || continue
+        out=$(timeout 15 dbclient -T -y -i "$KEY" "$MAC_USER@$addr" 2>&1) ;;
     esac
     case "$out" in
     *started* | *"already running"*) echo "$addr: $out" | tail -n 1; exit 0 ;;
