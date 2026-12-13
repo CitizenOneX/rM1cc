@@ -9,10 +9,20 @@ write and draw on it.
 ## Use
 
 ```
-./rm1cc [--continue] [folder]
+./rm1cc                        # choose on the tablet, or in the terminal
+./rm1cc [--continue] <folder>  # start in that folder
 ```
 
-`folder` is where Claude works (default: the current folder). `--continue`
+With no folder, a start list appears on the tablet and in the terminal:
+the five most recent Claude Code sessions on this Mac to pick up (`>`), and
+folders to start a new session in (`+`). Tap one, or type its number, or
+type any folder. A picked-up session shows where it left off. The folders
+offered are those of recent sessions; list more, one per line, in
+`~/.config/rm1cc/folders`. Avoid picking up a session that is still open
+in another window: both would write to the same conversation.
+
+`folder` is a folder on this Mac: Claude runs here, and the tablet is its
+screen, pen and buttons. `--continue`
 picks up the last conversation there. The tablet's own interface stops while
 this runs and comes back when you leave.
 

@@ -1,9 +1,14 @@
 #!/bin/sh
 # Start Claude Code with the reMarkable as its screen.
 #
-#   ./rm1cc [--continue] [folder]     folder: where Claude works (default: here)
+#   ./rm1cc                          choose on the tablet (or here): pick up a
+#                                    recent session, or start one in a folder
+#   ./rm1cc [--continue] <folder>    start in that folder on this Mac
+#                                    (--continue: its most recent conversation)
 #
 # Prompts can be typed in this terminal or written on the tablet.
 # To leave: /quit here, or hold Left+Right on the tablet for 2 seconds.
 HERE="$(cd "$(dirname "$0")" && pwd)"
-exec node "$HERE/host/src/console.ts" --tablet "$@"
+PICK=--pick
+for a in "$@"; do case "$a" in --*) ;; *) PICK= ;; esac; done
+exec node "$HERE/host/src/console.ts" --tablet $PICK "$@"

@@ -58,6 +58,8 @@ export type SessionOptions = {
   permissionMode?: PermissionMode;
   /** Pick up the most recent conversation in `cwd` instead of starting a new one. */
   continueLast?: boolean;
+  /** Pick up this session (its id) instead of starting a new one. */
+  resume?: string;
   events: SessionEvents;
 };
 
@@ -99,6 +101,7 @@ export class Session {
         includePartialMessages: true,
         canUseTool,
         ...(opts.continueLast ? { continue: true } : {}),
+        ...(opts.resume ? { resume: opts.resume } : {}),
       },
     });
   }
