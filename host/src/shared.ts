@@ -76,6 +76,46 @@ export async function standing(id: string): Promise<{ last: number; init?: SDKMe
   return { last: events.length > 0 ? Number(events[0]!.sequence_num) : 0, ...(init ? { init } : {}) };
 }
 
+/** A session that runs at Anthropic, in a container there, with no process on this Mac. */
+export type CloudSession = { id: string; title: string; last: number };
+
+let cloudList: { at: number; list: CloudSession[] } | null = null;
+
+/** The account's cloud sessions that are still open, newest first. Asked for at most every 30 s. */
+export async function cloudSessions(): Promise<CloudSession[]> {
+  if (cloudList && Date.now() - cloudList.at < 30_000) return cloudList.list;
+  const r = await fetch(`${API}/v1/code/sessions?limit=50`, { headers: headers(), signal: AbortSignal.timeout(8000) });
+  if (!r.ok) throw new Error(`the session list could not be read (HTTP ${r.status})`);
+  const data = ((await r.json()) as { data?: { id?: string; title?: string; status?: string; environment_kind?: string; last_event_at?: string; created_at?: string }[] }).data ?? [];
+  const list = data
+    .filter((s) => s.environment_kind === "anthropic_cloud" && s.status === "active" && typeof s.id === "string" && /^[A-Za-z0-9_-]+$/.test(s.id))
+    .map((s) => ({ id: s.id!, title: (s.title ?? "").trim() || "Cloud session", last: Date.parse(s.last_event_at ?? s.created_at ?? "") || 0 }))
+    .sort((a, b) => b.last - a.last);
+  cloudList = { at: Date.now(), list };
+  return list;
+}
+
+/**
+ * Start a cloud session in the account's cloud environment and give its id.
+ * `note` is added to Claude's instructions there, as for a session run here.
+ */
+export async function createCloud(title: string, note: string): Promise<string> {
+  const envs = await fetch(`${API}/v1/environment_providers?limit=100`, { headers: headers(), signal: AbortSignal.timeout(8000) });
+  if (!envs.ok) throw new Error(`the environments could not be read (HTTP ${envs.status})`);
+  const env = ((await envs.json()) as { environments?: { kind?: string; state?: string; environment_id?: string }[] }).environments?.find((e) => e.kind === "anthropic_cloud" && e.state === "active");
+  if (!env?.environment_id) throw new Error("the account has no cloud environment (make one at claude.ai/code)");
+  const r = await fetch(`${API}/v1/code/sessions`, {
+    method: "POST",
+    headers: headers(),
+    body: JSON.stringify({ title, environment_id: env.environment_id, config: { sources: [], outcomes: [], append_system_prompt: note } }),
+    signal: AbortSignal.timeout(20_000),
+  });
+  const id = r.ok ? ((await r.json()) as { session?: { id?: string } }).session?.id : undefined;
+  if (!id) throw new Error(`the cloud session could not be started (HTTP ${r.status})`);
+  cloudList = null;
+  return id;
+}
+
 /** Attach to the shared session `id` as a client. `from`: the last event already seen, to continue after it. */
 export function attach(id: string, prompt: AsyncIterable<SDKUserMessage>, canUseTool: CanUseTool, from = 0): Query {
   const base = `${API}/v1/code/sessions/${id}`;

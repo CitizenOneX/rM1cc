@@ -104,6 +104,16 @@ sessions. Claude Code's own agent worktrees (`.claude/worktrees`) are left
 out of both lists. Avoid picking up a session that is still open
 in another window: both would write to the same conversation.
 
+**Cloud sessions.** "Cloud", first on the new-session page, starts a
+session that runs at Anthropic (Claude Code on the web) instead of on the
+Mac. It cannot see the Mac's files or tools, which suits questions and
+learning; the Mac is still needed, as it carries the conversation to the
+tablet. The session also appears on claude.ai and the phone, and open cloud
+sessions from the last 7 days are on the start list, marked **cloud**.
+Opening one of those shows new messages only, not its earlier ones. It
+needs a cloud environment on the account (claude.ai/code makes one the
+first time it is used).
+
 An entry marked **shared** is a session running on this Mac with Remote
 Control connected (one started from claude.ai or the phone through
 `claude rc`, or a terminal session with `/remote-control` on). Opening it

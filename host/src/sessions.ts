@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
-import { sharedSessions } from "./shared.ts";
+import { cloudSessions, sharedSessions } from "./shared.ts";
 import { getSessionInfo, getSessionMessages, listSessions, renameSession } from "@anthropic-ai/claude-agent-sdk";
 
 /** `label` and `sub` are the two lines of the tablet's list entry; `plain` is a terminal line. */
@@ -19,6 +19,8 @@ export type Start = {
   ours?: boolean;
   /** Its id on claude.ai, when Remote Control has it connected: it can be joined as one more client. */
   shared?: string;
+  /** Start a new session at Anthropic instead of on this Mac. */
+  cloud?: boolean;
 };
 
 /** Extra folders to offer, one path per line (`~` allowed, `#` comments). */
@@ -161,7 +163,8 @@ export async function starts(): Promise<{ sessions: Start[]; folders: Start[] }>
   // What the entry says about writing to it: nothing (it is ours), shared with the other clients, or look only.
   const access = (id: string) => (shared.has(id) ? "  -  shared" : own.has(id) ? "" : "  -  read-only");
   const recent = all.filter((s) => s.cwd && existsSync(s.cwd) && !s.archived && !internal(s.cwd) && Date.now() - s.lastModified < MAX_AGE_MS);
-  const sessions: Start[] = recent.map((s) => ({
+  const local: (Start & { when: number })[] = recent.map((s) => ({
+    when: s.lastModified,
     label: s.summary.replace(/\s+/g, " ").trim().slice(0, 120),
     sub: `${place(s.cwd!)}  -  ${Date.now() - s.lastModified < 90_000 ? "just now" : `${ago(s.lastModified)} ago`}${access(s.sessionId)}`,
     ours: own.has(s.sessionId) && !shared.has(s.sessionId),
@@ -170,10 +173,26 @@ export async function starts(): Promise<{ sessions: Start[]; folders: Start[] }>
     cwd: s.cwd!,
     resume: s.sessionId,
   }));
+  // Sessions running at Anthropic: nothing on this Mac records them, so the
+  // service is asked. Without an answer (offline, signed out) they are left out.
+  const cloud: (Start & { when: number })[] = (await cloudSessions().catch(() => []))
+    .filter((s) => Date.now() - s.last < MAX_AGE_MS)
+    .map((s) => ({
+      when: s.last,
+      label: s.title.replace(/\s+/g, " ").slice(0, 120),
+      sub: `cloud  -  ${Date.now() - s.last < 90_000 ? "just now" : `${ago(s.last)} ago`}`,
+      plain: `${s.title.replace(/\s+/g, " ").slice(0, 60)}  (cloud, ${ago(s.last)} ago)`,
+      cwd: homedir(),
+      shared: s.id,
+    }));
+  const sessions: Start[] = [...local, ...cloud].sort((a, b) => b.when - a.when).map(({ when: _when, ...s }) => s);
   const pinned = existsSync(FOLDERS_FILE)
     ? readFileSync(FOLDERS_FILE, "utf8").split("\n").map((l) => l.trim()).filter((l) => l !== "" && !l.startsWith("#"))
     : [];
-  const folders = folderList(pinned, remoteControlFolders(), recent.map((s) => s.cwd!)).map((f) => ({ label: place(f), sub: tilde(f), plain: tilde(f), cwd: f }));
+  const folders: Start[] = [
+    { label: "Cloud", sub: "runs at Anthropic, not on this Mac: no local files", plain: "Cloud (runs at Anthropic, not on this Mac)", cwd: homedir(), cloud: true },
+    ...folderList(pinned, remoteControlFolders(), recent.map((s) => s.cwd!)).map((f) => ({ label: place(f), sub: tilde(f), plain: tilde(f), cwd: f })),
+  ];
   return { sessions, folders };
 }
 

@@ -28,14 +28,15 @@ import { existsSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { homedir } from "node:os";
 import type { PermissionMode, PermissionResult } from "@anthropic-ai/claude-agent-sdk";
-import { ApiKeyCredentialError, Session } from "./session.ts";
+import { ApiKeyCredentialError, Session, SURFACE_NOTE } from "./session.ts";
+import { createCloud } from "./shared.ts";
 import type { PermissionRequest } from "./session.ts";
 import { Panel, SOFT_ROWS, listRoom } from "./panel.ts";
 import type { Choice, Prompt } from "./panel.ts";
 import type { TabletMsg } from "./proto.ts";
 import { recent, remember } from "./prompts.ts";
 import { Coverage, Measure } from "./glyphs.ts";
-import { ago, history, kebab, namePrefix, topicWords, nameSession, place, rememberOwn, sessionFile, sessionStamp, sessionTitle, starts, tilde } from "./sessions.ts";
+import { ago, history, kebab, namePrefix, topicWords, nameSession, machineName, place, rememberOwn, sessionFile, sessionStamp, sessionTitle, starts, tilde } from "./sessions.ts";
 import { loadImage, pngBitmap } from "./image.ts";
 import { setPictures } from "./layout.ts";
 import { strokesToPng } from "./png.ts";
@@ -667,6 +668,19 @@ async function chooseSession(): Promise<void> {
     resume = chosen.resume;
     title = chosen.title ?? "";
     sharedId = chosen.shared;
+    if (chosen.cloud) {
+      // A new session at Anthropic: made there first, then joined like any shared one.
+      tabletStatus = "starting a cloud session…";
+      (view as View | null)?.invalidate();
+      try {
+        title = `${machineName()}-cloud`;
+        sharedId = await createCloud(title, SURFACE_NOTE);
+      } catch (e) {
+        say(`[no cloud session: ${e instanceof Error ? e.message : String(e)}]`);
+        continue;
+      }
+      break;
+    }
     if (!resume) break;
     if (chosen.ours || sharedId) {
       await showHistory(resume, cwd); // show where it left off
@@ -687,7 +701,7 @@ async function chooseSession(): Promise<void> {
  * one. The tablet shows a page of sessions at a time (Left and Right turn
  * the page); "New session" there leads to the folders, paged the same way.
  */
-async function pickStart(): Promise<{ cwd: string; resume?: string; ours?: boolean; shared?: string; title?: string }> {
+async function pickStart(): Promise<{ cwd: string; resume?: string; ours?: boolean; shared?: string; cloud?: boolean; title?: string }> {
   tabletStatus = "Resume a session";
   // The tablet's list needs its size; do not wait for ever for a tablet that is not there.
   if (tablet && !tabletSeen) await Promise.race([tablet.hello().catch(() => {}), new Promise((r) => setTimeout(r, 20_000))]);
@@ -748,7 +762,7 @@ async function pickStart(): Promise<{ cwd: string; resume?: string; ours?: boole
       continue;
     }
     const entry = /^\d+$/.test(text) ? list[Number(text) - 1] : undefined;
-    if (entry) return { cwd: entry.cwd, resume: entry.resume, ours: entry.ours, ...(entry.shared ? { shared: entry.shared } : {}), ...(entry.resume ? { title: entry.label } : {}) };
+    if (entry) return { cwd: entry.cwd, resume: entry.resume, ours: entry.ours, ...(entry.shared ? { shared: entry.shared } : {}), ...(entry.cloud ? { cloud: true } : {}), ...(entry.resume || entry.shared ? { title: entry.label } : {}) };
     const folder = resolve(text.replace(/^~(?=$|\/)/, process.env.HOME ?? "~"));
     if (text !== "" && existsSync(folder)) return { cwd: folder };
     say(`[not a number on the list or a folder that exists: ${text}]`);
