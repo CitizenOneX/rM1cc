@@ -78,8 +78,8 @@ Keys act when you lift off. Hold one for over a second and a half to cancel.
 
 ### Writing
 
-- Write one character per stroke in the box: letters on the left, digits on
-  the right of the dashed line. **Help** shows every stroke; the square is
+- Write one character per stroke in the box: letters on the left (under
+  `abc`), digits on the right of the dashed line (under `123`). **Help** shows every stroke; the square is
   where it starts.
 - Stroke right for a space, left for backspace, up for shift (twice for caps
   lock). A tap is a full stop. Sending is always the **Send** key, so a
@@ -88,6 +88,11 @@ Keys act when you lift off. Hold one for over a second and a half to cancel.
   character you meant. The text is corrected and the tablet remembers your
   way of drawing it.
 - **?123** gives a page of digit and symbol keys.
+- **ABC** gives an on-screen keyboard to tap instead. Its keys show
+  capitals, as a real keyboard's do; what they type follows **Shift** (once
+  for one capital, twice for caps lock, shown at the right of the header).
+  Whichever of strokes and keyboard you used last is what opens the next
+  time there is text to write.
 - The panel opens on a big box for handwriting or a sketch. The key with a
   pencil and a letter stroke switches to one-character strokes; the key with
   a pencil alone switches back. **Send** shows it to Claude along

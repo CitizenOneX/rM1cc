@@ -191,28 +191,46 @@ fn letter_stroke() -> &'static [(f32, f32)] {
     })
 }
 
+/// A key that takes back the last character: a box pointed at the left, with a cross.
+const BACKSPACE: [&[(i32, i32)]; 3] = [
+    &[(1, 12), (9, 4), (23, 4), (23, 20), (9, 20), (1, 12)],
+    &[(12, 8), (20, 16)],
+    &[(20, 8), (12, 16)],
+];
+/// Shift: an arrow pointing up.
+const SHIFT: [&[(i32, i32)]; 1] = [&[(12, 2), (22, 12), (16, 12), (16, 21), (8, 21), (8, 12), (2, 12), (12, 2)]];
+
 /// Draw the icon `name` centred in `r`, `k` pixels to the unit. False if there is no such icon.
 fn draw_icon<S: Surface>(s: &mut S, name: &str, r: Rect, k: i32, colour: u16) -> bool {
     let k = k.max(1);
     let thick = k + 1;
-    // "strokes": the pencil, then the letter stroke with a square where it starts.
-    let (gap, letter) = (6, 18);
-    let units = match name {
-        "pen" => 24,
-        "strokes" => 24 + gap + letter,
+    // "strokes": the pencil, and tucked under its slope the letter stroke,
+    // standing on the same line, with a square where it starts. In tenths of a unit.
+    let (letter_x, letter) = (190, 105);
+    let (parts, units): (&[&[(i32, i32)]], i32) = match name {
+        "pen" => (&PENCIL, 24),
+        "strokes" => (&PENCIL, (letter_x + letter + 9) / 10),
+        "backspace" => (&BACKSPACE, 24),
+        "shift" => (&SHIFT, 24),
         _ => return false,
     };
     let (ox, oy) = (r.x + (r.w - units * k) / 2, r.y + (r.h - 24 * k) / 2);
-    for part in PENCIL {
+    for part in parts {
         polyline(s, part, ox, oy, k, thick, colour);
     }
     if name == "strokes" {
-        let size = (letter * k) as f32;
-        let (lx, ly) = ((ox + (24 + gap) * k) as f32, (oy + 3 * k) as f32);
-        let points: Vec<(i32, i32)> = letter_stroke().iter().map(|p| ((lx + p.0 * size) as i32, (ly + p.1 * size) as i32)).collect();
+        // Fit the stroke's own extent to the box, so its foot is on the pencil's line.
+        let path = letter_stroke();
+        let (x0, x1) = path.iter().fold((f32::MAX, f32::MIN), |a, p| (a.0.min(p.0), a.1.max(p.0)));
+        let (y0, y1) = path.iter().fold((f32::MAX, f32::MIN), |a, p| (a.0.min(p.1), a.1.max(p.1)));
+        let size = (letter * k) as f32 / 10.0;
+        let scale = size / (x1 - x0).max(y1 - y0).max(0.01);
+        let lx = (ox + letter_x * k / 10) as f32;
+        let foot = (oy + 21 * k) as f32;
+        let points: Vec<(i32, i32)> = path.iter().map(|p| ((lx + (p.0 - x0) * scale) as i32, (foot - (y1 - p.1) * scale) as i32)).collect();
         polyline(s, &points, 0, 0, 1, thick, colour);
         if let Some(&(sx, sy)) = points.first() {
-            let dot = 3 * thick + 1;
+            let dot = 2 * thick + 1;
             s.fill(Rect::new(sx - dot / 2, sy - dot / 2, dot, dot), colour);
         }
     }
