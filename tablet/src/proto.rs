@@ -160,6 +160,9 @@ pub enum HostMsg {
     /// Redraw some text rows of the panel (the line being written, say)
     /// without touching its keys or the writing area. No ack is sent.
     PanelRows { rows: Vec<PatchRow> },
+    /// Replace these keys of the panel (matched by id) and draw only
+    /// them: a selection moved. No ack is sent.
+    PanelKeys { keys: Vec<SoftKey> },
     /// Act on the drawing held by the tablet. `fetch` is answered with
     /// `strokes`; `undo` and `clear` with `ink`.
     Ink { op: InkOp },
@@ -220,6 +223,9 @@ pub struct SoftKey {
     /// this renderer does not know falls back to the label.
     #[serde(default)]
     pub icon: Option<String>,
+    /// The one of a set that is in force: drawn inverted.
+    #[serde(default)]
+    pub on: bool,
 }
 
 /// New contents for one row of the content grid: runs of text, a rule, a

@@ -37,6 +37,9 @@ test("soft keys fill the bottom rows; a prompt stacks above them", () => {
   // A gap in a stack is one blank row; a heading is a blank row and a line of text.
   const menu = { title: "Display", body: "", layout: "stack" as const, choices: [{ id: "a", label: "A" }, { id: "", label: "Modes", heading: true }, { id: "b", label: "B" }, { id: "", label: "", gap: true }, { id: "c", label: "Close" }] };
   assert.deepEqual(layoutPanel(48, 29, "idle", { spec: menu, seq: 1 }).keys.slice(2).map((k) => [k.id, k.row]), [["p1:a", 18], ["p1:b", 22], ["p1:c", 25]]);
+  // Choices marked `beside` share one row, split by label length, and take no rows of their own.
+  const radio = { title: "", body: "", layout: "stack" as const, choices: [{ id: "a", label: "Auto", on: true }, { id: "m", label: "Manual", beside: true }, { id: "e", label: "Accept edits", beside: true }, { id: "p", label: "Plan", beside: true }, { id: "c", label: "Close" }] };
+  assert.deepEqual(layoutPanel(48, 29, "idle", { spec: radio, seq: 1 }).keys.slice(2).map((k) => [k.id, k.row, k.col, k.w, k.on ?? false]), [["p1:a", 23, 0, 9, true], ["p1:m", 23, 9, 12, false], ["p1:e", 23, 21, 17, false], ["p1:p", 23, 38, 10, false], ["p1:c", 25, 0, 48, false]]);
   // Before there is a session (the start list), there are no keys to tap.
   assert.deepEqual(layoutPanel(48, 29, "none", null).keys, []);
   // Stop appears while Claude works, and Input stays where it was.
@@ -356,4 +359,32 @@ test("a list prompt: its own keys in the bottom row, and as many entries as fit 
   assert.deepEqual(full.keys.filter((k) => k.row < 27).map((k) => k.row), Array.from({ length: room }, (_, i) => i * 2));
   // A short last page starts at the top too.
   assert.deepEqual(list(2).keys.filter((k) => k.row < 27).map((k) => k.row), [0, 2]);
+});
+
+test("a choice that stays keeps the prompt open, and moving the selection redraws only two keys", async () => {
+  const t = fake();
+  const panel = new Panel(t, { onSoftKey() {}, onCovered() {}, onSubmit() {} });
+  panel.setLive(true);
+  t.hello();
+  const stayed: string[] = [];
+  const answer = panel.choose({
+    title: "Mode",
+    body: "",
+    layout: "stack",
+    onStay: (id) => stayed.push(id),
+    choices: [{ id: "a", label: "Auto", on: true, stay: true }, { id: "m", label: "Manual", beside: true, stay: true }, { id: "c", label: "Close" }],
+  });
+  const before = t.sent.length;
+  t.emit("message", { t: "tap", key: "p1:m" });
+  assert.deepEqual(stayed, ["m"]);
+  assert.equal(panel.promptOpen, true);
+  assert.equal(t.sent.length, before, "nothing is redrawn until the selection moves");
+  panel.select("m");
+  const last = t.sent.at(-1) as { t: string; keys: { id: string; on?: boolean }[] };
+  assert.equal(last.t, "panel_keys");
+  assert.deepEqual(last.keys.map((k) => [k.id, k.on ?? false]), [["p1:a", false], ["p1:m", true]]);
+  panel.select("m"); // already selected: nothing to send
+  assert.equal(t.sent.length, before + 1);
+  t.emit("message", { t: "tap", key: "p1:c" });
+  assert.equal(await answer, "c");
 });

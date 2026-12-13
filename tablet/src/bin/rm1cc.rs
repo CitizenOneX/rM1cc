@@ -673,6 +673,18 @@ fn run(cell_w: i32) -> io::Result<&'static str> {
                     }
                 }
             }
+            Event::Host(HostMsg::PanelKeys { keys }) => {
+                if let Some(p) = &mut panel {
+                    let g = Grid::for_renderer(&text);
+                    for key in keys {
+                        if let Some(old) = p.keys.iter_mut().find(|k| k.id == key.id) {
+                            page::draw_key(&mut fb, &mut text, &key, false);
+                            let _ = fb.update(page::key_rect(&g, &key), Waveform::A2, UpdateMode::Partial);
+                            *old = key;
+                        }
+                    }
+                }
+            }
             Event::Host(HostMsg::Learn { name }) => {
                 let line = last_stroke.take().and_then(|(points, zone)| Recogniser::template_line(&name, zone, &points));
                 let ok = line.is_some_and(|line| {
