@@ -56,8 +56,10 @@ const SYMBOLS = [
 const SYM_ROWS = SYMBOLS.length * 2;
 /** The on-screen keyboard. Its labels are capitals, as on a real one; what a key types follows Shift. */
 const QWERTY = ["qwertyuiop", "asdfghjkl", "zxcvbnm"].map((row) => [...row]);
+/** Above the letters, edge to edge: the digits, minus and plus. */
+const DIGITS = [..."1234567890-+"];
 const KEY_W = 4;
-const QWERTY_ROWS = QWERTY.length * 2;
+const QWERTY_ROWS = (QWERTY.length + 1) * 2;
 
 /** Break text into lines of at most `width` cells, at spaces where possible. */
 export function wrap(text: string, width: number): string[] {
@@ -239,9 +241,10 @@ export function layoutWriter(cols: number, rows: number, w: WriterState): PanelL
     // from Send; each row starts half a key further in; Shift starts the last.
     const SIDE = 6;
     const left = Math.max(0, Math.floor((cols - QWERTY[0]!.length * KEY_W - SIDE) / 2));
+    DIGITS.forEach((ch, c) => keys.push({ id: `s:${ch}`, label: ch, col: Math.floor((c * cols) / DIGITS.length), row: boxTop, w: Math.floor(((c + 1) * cols) / DIGITS.length) - Math.floor((c * cols) / DIGITS.length), h: 2 }));
     QWERTY.forEach((line, r) => {
       const start = left + r * (KEY_W / 2) + (r === 2 ? KEY_W / 2 : 0);
-      const row = boxTop + r * 2;
+      const row = boxTop + (r + 1) * 2;
       line.forEach((ch, c) => keys.push({ id: `q:${ch}`, label: ch.toUpperCase(), col: start + c * KEY_W, row, w: KEY_W, h: 2 }));
       if (r === 0) keys.push({ id: "w:back", label: "Bksp", icon: "backspace", col: start + line.length * KEY_W, row, w: SIDE, h: 2 });
       if (r === 2) {

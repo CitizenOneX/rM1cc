@@ -531,7 +531,9 @@ function interrupt(): Promise<unknown> {
 }
 
 rl.on("line", (line) => {
-  if (pendingAnswer) {
+  // One of rm1cc's own commands is a command even while a question waits:
+  // as an answer, "/mode auto" would be sent to Claude as the reason for a refusal.
+  if (pendingAnswer && !/^\/(mode|stop|quit|exit|tablet)(\s|$)/.test(line.trim())) {
     const answer = pendingAnswer;
     pendingAnswer = null;
     answer(line);
