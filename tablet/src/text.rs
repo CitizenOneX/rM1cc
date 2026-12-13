@@ -24,6 +24,30 @@ pub fn is_mark(ch: char) -> bool {
     matches!(ch as u32, 0x300..=0x36f | 0x1ab0..=0x1aff | 0x1dc0..=0x1dff | 0x20d0..=0x20ff | 0xfe20..=0xfe2f)
 }
 
+/// A superscript or subscript character: the plain one it is drawn from,
+/// and whether it is raised (or lowered). The prose font's own superscripts
+/// are too slight to read on this screen, and it has no subscripts, so
+/// they are drawn from its ordinary digits, smaller and shifted.
+fn script(ch: char) -> Option<(char, bool)> {
+    const SUP: [char; 10] = ['⁰', '¹', '²', '³', '⁴', '⁵', '⁶', '⁷', '⁸', '⁹'];
+    if let Some(i) = SUP.iter().position(|&c| c == ch) {
+        return Some((char::from(b'0' + i as u8), true));
+    }
+    Some(match ch {
+        '₀'..='₉' => (char::from(b'0' + (ch as u32 - '₀' as u32) as u8), false),
+        '⁺' => ('+', true),
+        '⁻' => ('-', true),
+        'ⁿ' => ('n', true),
+        '₊' => ('+', false),
+        '₋' => ('-', false),
+        _ => return None,
+    })
+}
+/// Every character `script` knows.
+const SCRIPTS: &str = "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻ⁿ₀₁₂₃₄₅₆₇₈₉₊₋";
+/// Size of a superscript or subscript against the text around it.
+const SCRIPT_SCALE: f32 = 0.68;
+
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub struct Style {
     pub bold: bool,
@@ -150,8 +174,9 @@ impl TextRenderer {
     /// The characters the font has, as inclusive ranges: start0, end0,
     /// start1, end1, ... in ascending order.
     pub fn coverage(&self) -> Vec<u32> {
-        let mut cps: Vec<u32> = self.regular.chars().keys().map(|c| *c as u32).collect();
+        let mut cps: Vec<u32> = self.regular.chars().keys().copied().chain(SCRIPTS.chars()).map(|c| c as u32).collect();
         cps.sort_unstable();
+        cps.dedup();
         let mut out: Vec<u32> = Vec::new();
         for cp in cps {
             match out.last_mut() {
@@ -165,14 +190,26 @@ impl TextRenderer {
     /// How far a prose character moves the pen, in pixels; None if the
     /// prose font lacks it (it is then drawn fixed-width, one cell wide).
     pub fn prose_advance(&self, ch: char) -> Option<i32> {
-        (self.prose.lookup_glyph_index(ch) != 0).then(|| self.prose.metrics(ch, self.prose_px).advance_width.round() as i32)
+        self.prose_glyph(ch, self.prose_px).map(|(_, _, _, adv)| adv)
+    }
+
+    /// How the prose font draws `ch` at `px`: the character to rasterise,
+    /// its size, how far its baseline is raised, and its advance. None if
+    /// the font cannot draw it.
+    fn prose_glyph(&self, ch: char, px: f32) -> Option<(char, f32, i32, i32)> {
+        let (from, size, lift) = match script(ch) {
+            Some((base, raised)) => (base, (px * SCRIPT_SCALE).round(), (px * if raised { 0.32 } else { -0.14 }).round() as i32),
+            None => (ch, px, 0),
+        };
+        (self.prose.lookup_glyph_index(from) != 0).then(|| (from, size, lift, self.prose.metrics(from, size).advance_width.round() as i32))
     }
 
     /// Every character the prose font has with its advance: cp0, adv0, cp1,
     /// adv1, ... in ascending order. The host wraps prose with these.
     pub fn prose_advances(&self) -> Vec<u32> {
-        let mut cps: Vec<char> = self.prose.chars().keys().copied().collect();
+        let mut cps: Vec<char> = self.prose.chars().keys().copied().chain(SCRIPTS.chars()).collect();
         cps.sort_unstable();
+        cps.dedup();
         cps.into_iter().flat_map(|c| [c as u32, self.prose_advance(c).unwrap_or(0).max(0) as u32]).collect()
     }
 
@@ -198,11 +235,12 @@ impl TextRenderer {
             return 0;
         }
         let extra = if bold { PROSE_BOLD_EXTRA } else { 0 };
-        if self.prose.lookup_glyph_index(ch) == 0 {
-            return if small { 0 } else { self.cell_w };
-        }
         let px = if small { self.small_px } else { self.prose_px };
-        self.prose.metrics(ch, px).advance_width.round() as i32 + extra
+        match self.prose_glyph(ch, px) {
+            Some((_, _, _, adv)) => adv + extra,
+            None if small => 0,
+            None => self.cell_w,
+        }
     }
 
     /// `text` cut to fit `room` pixels, ending in an ellipsis if anything was cut.
@@ -237,7 +275,7 @@ impl TextRenderer {
         let mut last_adv = cell_w;
         for ch in text.chars() {
             let mark = is_mark(ch);
-            let Some(adv) = (self.prose.lookup_glyph_index(ch) != 0).then(|| self.prose.metrics(ch, px).advance_width.round() as i32) else {
+            let Some((from, size, lift, adv)) = self.prose_glyph(ch, px) else {
                 if small {
                     continue; // left out: see advance_sized
                 }
@@ -267,9 +305,9 @@ impl TextRenderer {
                 s.fill(Rect::new(pen, y, adv, cell_h), BLACK);
             }
             if ch != ' ' {
-                let (m, bitmap) = self.prose_cache.entry((ch, small)).or_insert_with(|| self.prose.rasterize(ch, px));
+                let (m, bitmap) = self.prose_cache.entry((ch, small)).or_insert_with(|| self.prose.rasterize(from, size));
                 let gx = pen + m.xmin;
-                let gy = y + base - m.ymin - m.height as i32;
+                let gy = y + base - lift - m.ymin - m.height as i32;
                 for row in 0..m.height {
                     let py = gy + row as i32;
                     if py < y || py >= y + cell_h {
@@ -341,12 +379,18 @@ impl TextRenderer {
                 s.fill(Rect::new(cx, y, cell_w, cell_h), bg);
             }
             if ch != ' ' && !self.draw_box_char(s, ch, cx, y, fg) {
+                // A superscript or subscript the font lacks is made from the plain character.
+                let made = script(ch).filter(|_| self.regular.lookup_glyph_index(ch) == 0);
                 let (m, bitmap) = self.cache.entry((ch, style.bold)).or_insert_with(|| {
                     let font = if style.bold { &self.bold } else { &self.regular };
-                    font.rasterize(ch, font_px)
+                    match made {
+                        Some((from, _)) => font.rasterize(from, (font_px * SCRIPT_SCALE).round()),
+                        None => font.rasterize(ch, font_px),
+                    }
                 });
-                let gx = cx + m.xmin;
-                let gy = y + baseline - m.ymin - m.height as i32;
+                let lift = made.map_or(0, |(_, raised)| (font_px * if raised { 0.32 } else { -0.14 }).round() as i32);
+                let gx = cx + if made.is_some() { (cell_w - m.width as i32) / 2 } else { m.xmin };
+                let gy = y + baseline - lift - m.ymin - m.height as i32;
                 for row in 0..m.height {
                     for c in 0..m.width {
                         let cov = bitmap[row * m.width + c];
@@ -413,6 +457,46 @@ mod tests {
             }
         }
         assert!(ink > 100);
+    }
+
+    #[test]
+    fn superscripts_and_subscripts_are_small_digits_raised_or_lowered() {
+        let mut t = TextRenderer::new(28);
+        let plain = Style::default();
+        // Each has an advance the host can wrap with, narrower than the digit it comes from.
+        for ch in SCRIPTS.chars() {
+            assert!(t.prose_advance(ch).is_some(), "{ch}");
+        }
+        assert!(t.prose_advance('⁴').unwrap() < t.prose_advance('4').unwrap());
+        assert!(t.prose_advances().chunks(2).any(|p| p[0] == '₂' as u32 && p[1] > 0));
+        let mut s = MemSurface::new();
+        let text = "1/λ⁴  x² + y³  H₂O  10⁻⁹ m  aⁿ";
+        let moved = t.draw_prose(&mut s, 40, 200, text, plain, 1400);
+        assert_eq!(moved, text.chars().map(|c| t.prose_advance(c).unwrap()).sum::<i32>());
+        // Ink rows of one character drawn alone.
+        let mut rows = |ch: char| {
+            let mut m = MemSurface::new();
+            t.draw_prose(&mut m, 0, 100, &ch.to_string(), plain, 1400);
+            let ink: Vec<i32> = (100..100 + 60).filter(|&y| (0..60).any(|x| m.get(x, y) == BLACK)).collect();
+            (ink[0], *ink.last().unwrap())
+        };
+        let (digit, sup, sub) = (rows('4'), rows('⁴'), rows('₄'));
+        assert!(sup.1 < digit.1 && sup.0 <= digit.0 + 2, "raised: {sup:?} against {digit:?}");
+        assert!(sub.1 > digit.1 && sub.0 > digit.0, "lowered: {sub:?} against {digit:?}");
+        assert!(sup.1 - sup.0 >= (digit.1 - digit.0) / 2, "still big enough to read");
+        // The fixed-width font lacks a few (the superscript minus): it makes them the same way,
+        // and says it has them, so the host does not spell them out as "^-".
+        let has = |cp: u32| t.coverage().chunks(2).any(|r| r[0] <= cp && cp <= r[1]);
+        assert!(has('⁻' as u32) && has('ⁿ' as u32));
+        assert_eq!(t.draw(&mut s, 40, 400, "10⁻⁹ aⁿ", plain, false), 7);
+        assert!((400..430).any(|y| (40 + 2 * 28..40 + 3 * 28).any(|x| s.get(x, y) == BLACK)) && !(430..460).any(|y| (40 + 2 * 28..40 + 3 * 28).any(|x| s.get(x, y) == BLACK)), "the minus is drawn, and high in its cell");
+        if let Ok(path) = std::env::var("RM1CC_DUMP") {
+            let mut out = b"P5 1404 90 255\n".to_vec();
+            for y in 185..275 {
+                out.extend((0..1404).map(|x| if s.get(x, y) == BLACK { 0u8 } else { 255 }));
+            }
+            std::fs::write(path, out).unwrap();
+        }
     }
 
     #[test]
