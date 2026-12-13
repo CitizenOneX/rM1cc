@@ -1,0 +1,21 @@
+{
+  "name": "rm1cc-host",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "description": "Host daemon for the rM1cc reMarkable client: Claude Agent SDK session, layout, protocol",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "console": "node src/console.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "^0.3.346"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "typescript": "^7.0.2"
+  }
+}
