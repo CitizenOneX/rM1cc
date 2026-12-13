@@ -32,6 +32,37 @@ fn banner(text: &str) {
     let _ = fb.update(bar, Waveform::Du, UpdateMode::Partial);
 }
 
+/// Asks the Mac for a session. Just after power-on the tablet's network may
+/// not be up yet (the nudge exits 3): keep asking for a while.
+fn start() {
+    const NOT_READY: i32 = 3;
+    const WAIT: Duration = Duration::from_secs(90);
+    let began = Instant::now();
+    banner("Asking the Mac for a Claude session...");
+    loop {
+        match Command::new(NUDGE).output() {
+            Ok(out) if out.status.success() => {
+                println!("starter: {}", String::from_utf8_lossy(&out.stdout).trim());
+                banner("The Mac is starting a session...");
+            }
+            Ok(out) if out.status.code() == Some(NOT_READY) && began.elapsed() < WAIT => {
+                banner("Waiting for the tablet's network to come up...");
+                std::thread::sleep(Duration::from_secs(3));
+                continue;
+            }
+            Ok(out) => {
+                eprintln!("starter: nudge failed: {}", String::from_utf8_lossy(&out.stderr).trim());
+                banner("Could not reach the Mac.");
+            }
+            Err(e) => {
+                eprintln!("starter: {NUDGE}: {e}");
+                banner("Claude start is not set up (no nudge script).");
+            }
+        }
+        return;
+    }
+}
+
 fn main() {
     const LEFT: u16 = 105;
     const RIGHT: u16 = 106;
@@ -51,21 +82,7 @@ fn main() {
         if both_since.is_some_and(|t| t.elapsed() >= HOLD) {
             both_since = None;
             if !client_running() {
-                banner("Asking the Mac for a Claude session...");
-                match Command::new(NUDGE).output() {
-                    Ok(out) if out.status.success() => {
-                        println!("starter: {}", String::from_utf8_lossy(&out.stdout).trim());
-                        banner("The Mac is starting a session...");
-                    }
-                    Ok(out) => {
-                        eprintln!("starter: nudge failed: {}", String::from_utf8_lossy(&out.stderr).trim());
-                        banner("Could not reach the Mac.");
-                    }
-                    Err(e) => {
-                        eprintln!("starter: {NUDGE}: {e}");
-                        banner("Claude start is not set up (no nudge script).");
-                    }
-                }
+                start();
             }
         }
         // Block while nothing is held; tick while timing a hold.

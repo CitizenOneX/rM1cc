@@ -121,6 +121,12 @@ Set up once with `tools/setup-remote-start.sh`, and turn on Remote Login on
 the Mac (System Settings > General > Sharing). Then, while the tablet shows
 its own interface, hold **Left + Right** for two seconds: a line at the top
 says it is asking the Mac, and a few seconds later the start list appears.
+Just after power-on the tablet's Wi-Fi and Tailscale take a minute or so to
+come up; the line then says it is waiting for the network, and the start
+goes ahead when it is ready. The line is drawn over the tablet's own
+interface, which keeps working underneath until the session takes the
+screen; if the start fails, carry on as usual and the line goes at the next
+redraw.
 The same hold leaves again, which also ends the program on the Mac. Its
 output goes to `~/Library/Logs/rm1cc.log`.
 
