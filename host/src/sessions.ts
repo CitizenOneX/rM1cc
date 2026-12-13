@@ -149,7 +149,7 @@ export function folderList(pinned: string[], servers: string[], recent: string[]
  * Remote Control server running, then the folders of the recent sessions.
  */
 /** Sessions untouched for longer than this are not offered. */
-const MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+const MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
 export async function starts(): Promise<{ sessions: Start[]; folders: Start[] }> {
   const all = await listSessions({ limit: 80 });
