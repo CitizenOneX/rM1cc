@@ -13,7 +13,8 @@ import type { Tablet } from "./tablet.ts";
 /** "esc" is the Stop key, shown only while Claude works; "menu" the `...` key. */
 export type SoftKeyId = "esc" | "menu";
 /** `left`: a list entry, label at the left. `sub`: a smaller second line under it. `heading`: not a key, a line of text between keys (stack layout). */
-export type Choice = { id: string; label: string; left?: boolean; sub?: string; heading?: boolean };
+/** `heading`: text, not a key, with a blank row above. `gap`: one blank row and nothing else. */
+export type Choice = { id: string; label: string; left?: boolean; sub?: string; heading?: boolean; gap?: boolean };
 export type Prompt = {
   title: string;
   body: string;
@@ -130,7 +131,8 @@ function writerHeader(cols: number, w: WriterState): Line {
   }
   const middle = w.note ?? w.title ?? (w.strokes > 0 ? "+ drawing" : "");
   put(9, [...middle].slice(0, digitsCol - 10).join(""));
-  const caps = ["abc", "Abc", "ABC"][w.draft.shift]!;
+  // Says what the next letter will be only when that is not the usual lower case.
+  const caps = ["", "Shift", "CAPS"][w.draft.shift]!;
   put(cols - caps.length, caps);
   return [{ s: cells.join(""), b: true }];
 }
@@ -208,7 +210,7 @@ export function layoutPanel(
   const { spec, seq } = prompt;
   const n = spec.choices.length;
   // A heading has a blank row above it, so what follows reads as a separate block.
-  const stackH = (c: Choice) => (c.heading ? 2 : STACK_KEY_H);
+  const stackH = (c: Choice) => (c.gap ? 1 : c.heading ? 2 : STACK_KEY_H);
   const keyRows = spec.layout === "row" ? ROW_KEY_H : spec.choices.reduce((sum, c) => sum + stackH(c), 0);
   // Rule, title, body, keys. Keep at least a third of the screen for the transcript.
   const maxBody = Math.max(1, Math.floor((rows * 2) / 3) - SOFT_ROWS - 2 - keyRows);
@@ -236,6 +238,7 @@ export function layoutPanel(
       keys.push({ id, label: c.label, col: i * w, row: keysTop, w: i === n - 1 ? cols - i * w : w, h: ROW_KEY_H });
     } else {
       const row = keysTop + spec.choices.slice(0, i).reduce((sum, p) => sum + stackH(p), 0);
+      if (c.gap) return;
       if (c.heading) blocks.push({ k: "text", col: 0, row: row + 1, lines: [[{ s: c.label, b: true, ...prose }]] });
       else keys.push({ id, label: c.label, col: 0, row, w: cols, h: STACK_KEY_H, ...(c.left ? { left: true } : {}), ...(c.sub !== undefined ? { sub: c.sub } : {}) });
     }
