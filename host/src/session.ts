@@ -297,7 +297,7 @@ export class Session {
         case "user": {
           // Only in a shared session: a prompt from another client. (What
           // this client sent comes back too, and tool results are user messages.)
-          if (!this.#shared || msg.parent_tool_use_id !== null) break;
+          if (!this.#shared || msg.parent_tool_use_id != null) break;
           if (msg.uuid && this.#mine.delete(msg.uuid)) break;
           const content = msg.message.content;
           const blocks = typeof content === "string" ? [{ type: "text" as const, text: content }] : content;
@@ -316,7 +316,7 @@ export class Session {
         }
         case "stream_event": {
           // Top-level assistant text only; subagent output is not shown live.
-          if (msg.parent_tool_use_id !== null) break;
+          if (msg.parent_tool_use_id != null) break;
           const ev = msg.event;
           if (ev.type === "message_start") this.#streaming = ev.message.id;
           if (ev.type === "content_block_delta" && ev.delta.type === "text_delta") {
@@ -327,7 +327,7 @@ export class Session {
           break;
         }
         case "assistant":
-          if (msg.parent_tool_use_id !== null) break;
+          if (msg.parent_tool_use_id != null) break;
           if (msg.uuid) {
             if (this.#shown.has(msg.uuid)) break;
             remember(this.#shown, msg.uuid);
