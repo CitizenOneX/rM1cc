@@ -5,6 +5,7 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
+import { sharedSessions } from "./shared.ts";
 import { getSessionInfo, getSessionMessages, listSessions, renameSession } from "@anthropic-ai/claude-agent-sdk";
 
 /** `label` and `sub` are the two lines of the tablet's list entry; `plain` is a terminal line. */
@@ -16,6 +17,8 @@ export type Start = {
   resume?: string;
   /** The session was started by rm1cc, so nothing else should be writing to it. */
   ours?: boolean;
+  /** Its id on claude.ai, when Remote Control has it connected: it can be joined as one more client. */
+  shared?: string;
 };
 
 /** Extra folders to offer, one path per line (`~` allowed, `#` comments). */
@@ -154,11 +157,15 @@ const MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 export async function starts(): Promise<{ sessions: Start[]; folders: Start[] }> {
   const all = await listSessions({ limit: 80 });
   const own = ownSessions();
+  const shared = sharedSessions();
+  // What the entry says about writing to it: nothing (it is ours), shared with the other clients, or look only.
+  const access = (id: string) => (shared.has(id) ? "  -  shared" : own.has(id) ? "" : "  -  read-only");
   const recent = all.filter((s) => s.cwd && existsSync(s.cwd) && !s.archived && !internal(s.cwd) && Date.now() - s.lastModified < MAX_AGE_MS);
   const sessions: Start[] = recent.map((s) => ({
     label: s.summary.replace(/\s+/g, " ").trim().slice(0, 120),
-    sub: `${place(s.cwd!)}  -  ${Date.now() - s.lastModified < 90_000 ? "just now" : `${ago(s.lastModified)} ago`}${own.has(s.sessionId) ? "" : "  -  read-only"}`,
-    ours: own.has(s.sessionId),
+    sub: `${place(s.cwd!)}  -  ${Date.now() - s.lastModified < 90_000 ? "just now" : `${ago(s.lastModified)} ago`}${access(s.sessionId)}`,
+    ours: own.has(s.sessionId) && !shared.has(s.sessionId),
+    ...(shared.has(s.sessionId) ? { shared: shared.get(s.sessionId)! } : {}),
     plain: `${s.summary.replace(/\s+/g, " ").trim().slice(0, 60)}  (${tilde(s.cwd!)}, ${ago(s.lastModified)} ago)`,
     cwd: s.cwd!,
     resume: s.sessionId,

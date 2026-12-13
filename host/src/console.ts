@@ -46,6 +46,8 @@ import { View } from "./view.ts";
 const argv = process.argv.slice(2);
 const useTablet = argv.includes("--tablet");
 const headless = argv.includes("--headless");
+/** `--join=<id>`: join the Remote Control session with this claude.ai id (the end of its address there). */
+const joinId = argv.find((a) => a.startsWith("--join="))?.slice(7);
 let cwd = resolve(argv.find((a) => !a.startsWith("--")) ?? process.cwd());
 const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
 
@@ -664,8 +666,9 @@ async function chooseSession(): Promise<void> {
     cwd = chosen.cwd;
     resume = chosen.resume;
     title = chosen.title ?? "";
+    sharedId = chosen.shared;
     if (!resume) break;
-    if (chosen.ours) {
+    if (chosen.ours || sharedId) {
       await showHistory(resume, cwd); // show where it left off
       break;
     }
@@ -684,7 +687,7 @@ async function chooseSession(): Promise<void> {
  * one. The tablet shows a page of sessions at a time (Left and Right turn
  * the page); "New session" there leads to the folders, paged the same way.
  */
-async function pickStart(): Promise<{ cwd: string; resume?: string; ours?: boolean; title?: string }> {
+async function pickStart(): Promise<{ cwd: string; resume?: string; ours?: boolean; shared?: string; title?: string }> {
   tabletStatus = "Resume a session";
   // The tablet's list needs its size; do not wait for ever for a tablet that is not there.
   if (tablet && !tabletSeen) await Promise.race([tablet.hello().catch(() => {}), new Promise((r) => setTimeout(r, 20_000))]);
@@ -745,24 +748,49 @@ async function pickStart(): Promise<{ cwd: string; resume?: string; ours?: boole
       continue;
     }
     const entry = /^\d+$/.test(text) ? list[Number(text) - 1] : undefined;
-    if (entry) return { cwd: entry.cwd, resume: entry.resume, ours: entry.ours, ...(entry.resume ? { title: entry.label } : {}) };
+    if (entry) return { cwd: entry.cwd, resume: entry.resume, ours: entry.ours, ...(entry.shared ? { shared: entry.shared } : {}), ...(entry.resume ? { title: entry.label } : {}) };
     const folder = resolve(text.replace(/^~(?=$|\/)/, process.env.HOME ?? "~"));
     if (text !== "" && existsSync(folder)) return { cwd: folder };
     say(`[not a number on the list or a folder that exists: ${text}]`);
   }
 }
 let session!: Session;
+/** Set when the session is one joined through Remote Control: its id on claude.ai. */
+let sharedId: string | undefined = joinId;
 let first = true;
 const newSession = (): Session => new Session({
   cwd,
   continueLast: first && argv.includes("--continue"),
   permissionMode: START_MODE,
   resume,
+  ...(sharedId ? { shared: sharedId } : {}),
   events: {
+    onUser: (text, images) => {
+      // Another client's prompt: its turn is running now.
+      transcript.endAssistant();
+      transcript.addUser(images > 0 ? `${text}${text ? " " : ""}[${images === 1 ? "picture" : `${images} pictures`}]` : text);
+      outstanding++;
+      setBusy(true);
+      setStatus("working…");
+      view?.invalidate();
+      say(`\n[another client] > ${text}`);
+    },
+    onMode: (m) => {
+      if (m === mode) return;
+      mode = m as PermissionMode;
+      view?.invalidate();
+    },
+    onLink: (state, why) => {
+      if (state === "back") return setStatus(busy ? "working…" : "ready");
+      setStatus(state === "lost" ? "reconnecting…" : "disconnected");
+      say(`[shared session: ${state === "lost" ? "link lost, joining again" : "could not rejoin"}${why ? ` (${why})` : ""}]`);
+      if (state === "gone") note("The shared session could not be reached. Go back to the list to open it again.");
+    },
     onReady: (i) => {
       mode = i.permissionMode as PermissionMode;
       view?.invalidate();
-      rememberOwn(i.sessionId);
+      // A shared session is not ours: its own process runs it.
+      if (!sharedId) rememberOwn(i.sessionId);
       sessionId = i.sessionId;
       slashCommands = new Set(i.slashCommands);
       panel?.setCommands(USUAL_COMMANDS, [...OWN_COMMANDS, ...i.slashCommands]);
@@ -860,7 +888,16 @@ try {
     // A new conversation starts with something to say: open the writing panel.
     if (!resume && !p?.writing) p?.toggleWriter();
     say(`rm1cc console. cwd=${cwd}. Type a prompt; /sessions for the list, /quit or Ctrl+C to exit.`);
-    await session.run();
+    try {
+      await session.run();
+    } catch (e) {
+      // A shared session that cannot be joined (signed out, no network, the
+      // service changed): say so and return to the list. Anything else is a fault.
+      if (!sharedId || e instanceof ApiKeyCredentialError) throw e;
+      say(`[could not join the shared session: ${e instanceof Error ? e.message : String(e)}]`);
+      if (!picking && !argv.includes("--pick")) break;
+      toList = true;
+    }
     if (!toList) break;
     // Back to the list: the session stays stored, to pick up again from there.
     toList = false;
@@ -875,6 +912,7 @@ try {
     title = "";
     named = false;
     resume = undefined;
+    sharedId = undefined;
     transcript.clear();
     (view as View | null)?.invalidate();
   }

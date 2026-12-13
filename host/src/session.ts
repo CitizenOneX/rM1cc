@@ -5,7 +5,9 @@
 // answers permission requests; this module turns the SDK's message stream
 // into a small set of events.
 
+import { randomUUID } from "node:crypto";
 import { query } from "@anthropic-ai/claude-agent-sdk";
+import { attach, lastSeen, standing, storedAt } from "./shared.ts";
 import type {
   ApiKeySource,
   CanUseTool,
@@ -13,6 +15,7 @@ import type {
   PermissionResult,
   PermissionUpdate,
   Query,
+  SDKSystemMessage,
   SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
 
@@ -45,6 +48,12 @@ export type SessionEvents = {
   onText(delta: string): void;
   /** Claude started a tool call (before any permission decision). */
   onToolUse(name: string, input: unknown): void;
+  /** Shared sessions: another client wrote this prompt, and its turn is starting. */
+  onUser?(text: string, images: number): void;
+  /** Shared sessions: the permission mode, as each turn reports it (another client may have changed it). */
+  onMode?(mode: string): void;
+  /** Shared sessions: the link to the session was lost and is being made again, or could not be. */
+  onLink?(state: "lost" | "back" | "gone", why: string): void;
   /** The turn finished. */
   onTurnEnd(info: { ok: boolean; detail: string; durationMs: number }): void;
   /** Ask the user about a tool call or an AskUserQuestion. */
@@ -69,6 +78,11 @@ export type SessionOptions = {
   continueLast?: boolean;
   /** Pick up this session (its id) instead of starting a new one. */
   resume?: string;
+  /**
+   * Join this session (its id on claude.ai) as one more client, instead of
+   * running it here: another process on this Mac runs its turns.
+   */
+  shared?: string;
   events: SessionEvents;
 };
 
@@ -76,9 +90,19 @@ export class Session {
   #queue: SDKUserMessage[] = [];
   #wake: (() => void) | null = null;
   #closed = false;
-  #query: Query;
+  /** Set from the start for a session run here; for a shared one, once it has been joined. */
+  #query!: Query;
   #events: SessionEvents;
   #announced = false;
+  /** The claude.ai id of a shared session; null for one this process runs. */
+  #shared: string | null;
+  #canUseTool: CanUseTool;
+  /** Permission requests waiting for an answer, by the tool call they are about. */
+  #asking = new Map<string, AbortController>();
+  /** Shared: uuids of the prompts sent from here, so their echoes are not shown twice. */
+  #mine = new Set<string>();
+  /** Shared: events stored before this are history, which is shown from the local transcript. */
+  #since = Date.now();
 
   constructor(opts: SessionOptions) {
     this.#events = opts.events;
@@ -92,14 +116,26 @@ export class Session {
     // SHLVL >= 1 turns that rule off.
     if (!(Number(env.SHLVL) >= 1)) env.SHLVL = "1";
 
-    const canUseTool: CanUseTool = (toolName, input, o) =>
-      this.#events.requestPermission({
-        toolName,
-        input,
-        alwaysRules: o.suppressAlwaysAllowRule ? [] : (o.suggestions ?? []),
-        signal: o.signal,
-      });
+    const canUseTool: CanUseTool = async (toolName, input, o) => {
+      // In a shared session another client may answer first. Nothing says
+      // so directly; the call's result arriving (or the turn ending) does.
+      const answered = new AbortController();
+      this.#asking.set(o.toolUseID, answered);
+      try {
+        return await this.#events.requestPermission({
+          toolName,
+          input,
+          alwaysRules: o.suppressAlwaysAllowRule ? [] : (o.suggestions ?? []),
+          signal: AbortSignal.any([o.signal, answered.signal]),
+        });
+      } finally {
+        this.#asking.delete(o.toolUseID);
+      }
+    };
 
+    this.#canUseTool = canUseTool;
+    this.#shared = opts.shared ?? null;
+    if (this.#shared) return; // joined in run()
     this.#query = query({
       prompt: this.#input(),
       options: {
@@ -117,8 +153,13 @@ export class Session {
 
   /** Queue a user message. Starts a turn, or is picked up by the running one. */
   send(text: string, pngImages: Buffer[] = []): void {
+    const uuid = randomUUID();
+    if (this.#shared) this.#mine.add(uuid);
+    this.#began = Date.now();
     this.#queue.push({
       type: "user",
+      uuid,
+      session_id: this.#shared ?? "",
       message: {
         role: "user",
         content:
@@ -138,17 +179,22 @@ export class Session {
   }
 
   interrupt(): Promise<unknown> {
-    return this.#query.interrupt();
+    return this.#query?.interrupt() ?? Promise.resolve();
   }
 
   async setPermissionMode(mode: PermissionMode): Promise<void> {
+    if (!this.#query) throw new Error("the session is not connected yet");
     await this.#query.setPermissionMode(mode);
   }
 
-  /** End the input stream; the session finishes its current turn and exits. */
+  /**
+   * End the input stream; the session finishes its current turn and exits.
+   * A shared session is only left: it carries on for its other clients.
+   */
   close(): void {
     this.#closed = true;
     this.#wake?.();
+    if (this.#shared) this.#query?.close();
   }
 
   async *#input(): AsyncGenerator<SDKUserMessage> {
@@ -166,62 +212,153 @@ export class Session {
 
   /** Whether the text of the assistant message now arriving has been passed on as it streamed. */
   #streamed = false;
+  /** The message whose text is arriving piece by piece, and those that did. */
+  #streaming: string | null = null;
+  /** When the turn under way began, as seen here. */
+  #began = 0;
+  #streamedIds = new Set<string>();
+  /** Assistant messages already shown: a shared session can deliver one twice. */
+  #shown = new Set<string>();
 
   /** Pump the SDK's message stream until the session ends. */
   async run(): Promise<void> {
-    for await (const msg of this.#query) {
+    if (!this.#shared) return this.#pump();
+    // Join after the newest event: the history is shown from the local
+    // transcript, and the settings come from the latest turn's start.
+    const now = await standing(this.#shared);
+    if (this.#closed) return;
+    if (now.init?.type === "system" && now.init.subtype === "init") this.#init(now.init);
+    this.#query = attach(this.#shared, this.#input(), this.#canUseTool, now.last);
+    // A shared session's link can drop (the login is renewed every few
+    // hours, the network goes away): join again after the last event seen.
+    let failures = 0;
+    for (;;) {
+      let why = "the stream ended";
+      const began = Date.now();
+      try {
+        await this.#pump();
+      } catch (e) {
+        if (e instanceof ApiKeyCredentialError) throw e;
+        why = e instanceof Error ? e.message : String(e);
+      }
+      if (this.#closed) return;
+      failures = Date.now() - began > 60_000 ? 1 : failures + 1;
+      if (failures > 5) return void this.#events.onLink?.("gone", why);
+      this.#events.onLink?.("lost", why);
+      await new Promise((r) => setTimeout(r, 2000 * failures));
+      if (this.#closed) return;
+      const from = lastSeen(this.#query);
+      try {
+        this.#query = attach(this.#shared, this.#input(), this.#canUseTool, from);
+        this.#events.onLink?.("back", "");
+      } catch (e) {
+        return void this.#events.onLink?.("gone", e instanceof Error ? e.message : String(e));
+      }
+    }
+  }
+
+  /** The start of a turn: who is signed in, and the session's settings. */
+  #init(msg: SDKSystemMessage): void {
+    if (API_KEY_SOURCES.has(msg.apiKeySource)) {
+      this.#query.close();
+      throw new ApiKeyCredentialError(
+        `Claude Code reports credential source "${msg.apiKeySource}". ` +
+          "rm1cc only runs on the subscription login. Remove the API key " +
+          "configuration (check `claude` /status) and try again.",
+      );
+    }
+    this.#events.onMode?.(msg.permissionMode);
+    // The SDK sends an init message at the start of every turn.
+    if (this.#announced) return;
+    this.#announced = true;
+    this.#events.onReady({
+      model: msg.model,
+      credential: msg.apiKeySource,
+      permissionMode: msg.permissionMode,
+      cwd: msg.cwd,
+      sessionId: msg.session_id,
+      slashCommands: msg.slash_commands ?? [],
+    });
+  }
+
+  async #pump(): Promise<void> {
+    const q = this.#query;
+    for await (const msg of q) {
+      // Joining a shared session replays what it holds. That is history:
+      // only the newest state is taken from it, and nothing is shown.
+      if (this.#shared !== null && (storedAt(q, msg) ?? Infinity) < this.#since) {
+        if (msg.type === "system" && msg.subtype === "init") this.#init(msg);
+        continue;
+      }
       switch (msg.type) {
         case "system":
-          if (msg.subtype === "init") {
-            if (API_KEY_SOURCES.has(msg.apiKeySource)) {
-              this.#query.close();
-              throw new ApiKeyCredentialError(
-                `Claude Code reports credential source "${msg.apiKeySource}". ` +
-                  "rm1cc only runs on the subscription login. Remove the API key " +
-                  "configuration (check `claude` /status) and try again.",
-              );
-            }
-            // The SDK sends an init message at the start of every turn.
-            if (this.#announced) break;
-            this.#announced = true;
-            this.#events.onReady({
-              model: msg.model,
-              credential: msg.apiKeySource,
-              permissionMode: msg.permissionMode,
-              cwd: msg.cwd,
-              sessionId: msg.session_id,
-              slashCommands: msg.slash_commands ?? [],
-            });
+          if (msg.subtype === "init") this.#init(msg);
+          break;
+        case "user": {
+          // Only in a shared session: a prompt from another client. (What
+          // this client sent comes back too, and tool results are user messages.)
+          if (!this.#shared || msg.parent_tool_use_id != null) break;
+          if (msg.uuid && this.#mine.delete(msg.uuid)) break;
+          const content = msg.message.content;
+          const blocks = typeof content === "string" ? [{ type: "text" as const, text: content }] : content;
+          // A call has its result: whoever was asked about it need not answer.
+          for (const b of blocks) if (b.type === "tool_result") this.#asking.get(b.tool_use_id)?.abort();
+          if (blocks.some((b) => b.type === "tool_result")) break;
+          // Claude Code's own notes in the user's voice ("[Request interrupted by user]") are not prompts.
+          const text = blocks.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("\n");
+          if (msg.isSynthetic || text.startsWith("[Request interrupted")) break;
+          const images = blocks.filter((b) => b.type === "image").length;
+          if (text !== "" || images > 0) {
+            this.#began = Date.now();
+            this.#events.onUser?.(text, images);
           }
           break;
+        }
         case "stream_event": {
           // Top-level assistant text only; subagent output is not shown live.
-          if (msg.parent_tool_use_id !== null) break;
+          if (msg.parent_tool_use_id != null) break;
           const ev = msg.event;
+          if (ev.type === "message_start") this.#streaming = ev.message.id;
           if (ev.type === "content_block_delta" && ev.delta.type === "text_delta") {
             this.#streamed = true;
+            if (this.#streaming !== null) remember(this.#streamedIds, this.#streaming);
             this.#events.onText(ev.delta.text);
           }
           break;
         }
         case "assistant":
-          if (msg.parent_tool_use_id !== null) break;
+          if (msg.parent_tool_use_id != null) break;
+          if (msg.uuid) {
+            if (this.#shown.has(msg.uuid)) break;
+            remember(this.#shown, msg.uuid);
+          }
           for (const block of msg.message.content) {
             if (block.type === "tool_use") this.#events.onToolUse(block.name, block.input);
             // Text that was never streamed: what a slash command answered
-            // with (/context, /cost), which Claude Code writes itself.
-            else if (block.type === "text" && !this.#streamed) this.#events.onText(block.text);
+            // with (/context, /cost), which Claude Code writes itself. A
+            // reply comes as several messages (thinking, then text) under
+            // one id, and a shared session does not keep them in step with
+            // the pieces, so the id says whether the text was streamed.
+            else if (block.type === "text" && !this.#streamed && !this.#streamedIds.has(msg.message.id)) this.#events.onText(block.text);
           }
           this.#streamed = false;
           break;
         case "result":
+          for (const waiting of this.#asking.values()) waiting.abort();
           this.#events.onTurnEnd({
             ok: msg.subtype === "success" && !msg.is_error,
             detail: msg.subtype === "success" ? "" : msg.subtype,
-            durationMs: msg.duration_ms,
+            // A shared session's worker can report no time at all.
+            durationMs: msg.duration_ms || (this.#began > 0 ? Date.now() - this.#began : 0),
           });
           break;
       }
     }
   }
+}
+
+/** Add to a set that only needs its newest entries. */
+function remember(set: Set<string>, id: string): void {
+  set.add(id);
+  if (set.size > 64) set.delete(set.values().next().value as string);
 }
