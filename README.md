@@ -316,3 +316,11 @@ tablet/   Rust: the renderer, handwriting recognition, test tools
 tools/    build, deploy, launch (runs on the tablet), doctor, setup scripts
 docs/     internals.md, and the pictures above
 ```
+
+## Licence
+
+MIT; see [LICENSE](LICENSE). The fonts in `tablet/assets/fonts/` are under
+the SIL Open Font License; their notices are beside them.
+
+This is a personal project. It is not made or endorsed by Anthropic or by
+reMarkable.
