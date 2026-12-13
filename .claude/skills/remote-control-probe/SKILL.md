@@ -109,6 +109,31 @@ order, `kinds` for the stored times, the host's log for what was shown.
 - The SDK prints `[BrowserSSETransport] Dropping control_request from
   source=client` when it sees other clients' requests. Harmless.
 
+## Cloud sessions
+
+The same stream, with the worker in a container at Anthropic
+(`environment_kind: "anthropic_cloud"`; Remote Control ones are `bridge`).
+
+- `GET /v1/code/sessions?limit=N` lists both kinds, with `status`, `title`,
+  `last_event_at`, `environment_id`.
+- `GET /v1/environment_providers?limit=100` lists environments; the cloud
+  one has `kind: "anthropic_cloud"`.
+- `POST /v1/code/sessions` with `{title, environment_id, config: {sources:
+  [], outcomes: [], append_system_prompt}}` starts one; the answer holds
+  `session.id` (`cse_...`), which `rc.mjs` and `--join=` accept. It is
+  ready in a few seconds. `append_system_prompt` does reach Claude.
+- **Renaming:** `PATCH /v1/sessions/session_<same suffix as the cse_ id>`
+  with `{title}` and the header `anthropic-beta: ccr-byoc-2025-07-29`.
+  Without the header it is 405; `/v1/code/sessions/{id}` takes no PATCH.
+  The SDK client's `renameSession()` control request is answered "ok" by
+  the worker and changes nothing the service shows.
+- A session idle for some minutes answers a new prompt without anything
+  special.
+- It ran a Bash command without asking, whatever `permission_mode` was
+  sent. Not looked into.
+- A test cloud session is the user's plan usage and shows on their
+  claude.ai list: ask first, keep prompts tiny, archive it after.
+
 ## Not yet tried
 
 Drawings and images into a shared session; AskUserQuestion; `/rename`;

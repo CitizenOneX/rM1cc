@@ -170,6 +170,13 @@ events to the rest of the host.
 - **Permission requests** reach every client. When another client answers,
   nothing says so directly; the tool call's result arriving withdraws the
   prompt here.
+- **Cloud sessions** are the same thing with the worker in a container at
+  Anthropic. The host lists the open ones from the service
+  (`GET /v1/code/sessions`), and starts one with `POST /v1/code/sessions`,
+  naming the account's cloud environment (found in
+  `/v1/environment_providers`) and passing the note about the tablet as
+  `append_system_prompt`. Nothing on the Mac records them, so their earlier
+  messages are not shown.
 - **This is not a documented interface.** The endpoints
   (`/v1/code/sessions/{id}/events` and `.../events/stream` on
   `api.anthropic.com`) are the ones Claude's own apps use. A Claude Code or

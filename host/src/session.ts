@@ -63,7 +63,7 @@ export type SessionEvents = {
 export class ApiKeyCredentialError extends Error {}
 
 /** What Claude needs to know about where its words end up. */
-const SURFACE_NOTE = `
+export const SURFACE_NOTE = `
 The user is reading this conversation on a small black-and-white e-ink tablet, usually away from the computer that runs your tools. They cannot see that computer's screen.
 - Never open anything in an application on the computer: no \`open\`, \`xdg-open\`, \`qlmanage\`, image viewers, browsers or editors, and no plotting calls that show a window (save to a file instead). Scripts and other commands run as normal.
 - To show an image, save it as a PNG or JPEG file and put it in your reply as a Markdown image on a line of its own: \`![what it shows](/absolute/path/to/file.png)\` (put the path in \`<>\` if it has spaces). An image on the web can be shown the same way by its https address. The tablet shows sixteen shades of grey and no colour, at most about 1300 pixels wide and 950 high: photographs and shaded diagrams come out well, but anything told apart only by colour does not, so in figures you make, use line styles, shading and labels, not colour, with thick lines and large labels. Plain black-on-white line work refreshes fastest. Still say in a few words what it shows.

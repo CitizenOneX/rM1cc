@@ -28,7 +28,8 @@ import { existsSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { homedir } from "node:os";
 import type { PermissionMode, PermissionResult } from "@anthropic-ai/claude-agent-sdk";
-import { ApiKeyCredentialError, Session } from "./session.ts";
+import { ApiKeyCredentialError, Session, SURFACE_NOTE } from "./session.ts";
+import { createCloud, retitle } from "./shared.ts";
 import type { PermissionRequest } from "./session.ts";
 import { Panel, SOFT_ROWS, listRoom } from "./panel.ts";
 import type { Choice, Prompt } from "./panel.ts";
@@ -356,9 +357,14 @@ function statusLine(): string {
   return shown ? `${shown} · ${rest}` : rest;
 }
 
+/** The session runs at Anthropic: its id says so, and nothing on this Mac records it. */
+const inCloud = (): boolean => sharedId?.startsWith("cse_") ?? false;
+/** The name a cloud session is started with (cloud-14dec-0312): a placeholder, not one somebody chose. */
+const CLOUD_DEFAULT = /^cloud-\d+[a-z]{3}-\d{4}$/;
+
 /** Look the session's name up again (Claude names it after the first exchange). */
 async function refreshTitle(): Promise<void> {
-  if (!sessionId || named) return;
+  if (!sessionId || named || inCloud()) return;
   const now = await sessionTitle(sessionId, cwd);
   if (now && now !== title) {
     title = now;
@@ -372,7 +378,8 @@ async function rename(name: string): Promise<void> {
   if (!tidy) return;
   if (!sessionId) return note("A new session can be named after its first message.");
   try {
-    await nameSession(sessionId, tidy, cwd);
+    if (inCloud()) await retitle(sharedId!, tidy);
+    else await nameSession(sessionId, tidy, cwd);
     title = tidy;
     named = true;
     note(`Session named ${tidy}`);
@@ -385,12 +392,12 @@ async function rename(name: string): Promise<void> {
 async function renameFlow(): Promise<void> {
   if (!panel) return;
   if (!sessionId) return note("A new session can be named after its first message.");
-  const prefix = namePrefix(cwd);
+  const prefix = inCloud() ? "cloud-" : namePrefix(cwd);
   await refreshTitle();
   // A title already in lower-case-with-hyphens is a name someone gave it;
   // anything else is Claude's summary, offered as a few words after the prefix.
-  const isName = title !== "" && kebab(title) === title && title.includes("-");
-  const topic = isName ? "" : topicWords(title);
+  const isName = title !== "" && kebab(title) === title && title.includes("-") && !CLOUD_DEFAULT.test(title);
+  const topic = isName || CLOUD_DEFAULT.test(title) ? "" : topicWords(title);
   const suggestion = topic ? prefix + topic : "";
   const choice = await panel.choose({
     title: "Name this session",
@@ -667,6 +674,21 @@ async function chooseSession(): Promise<void> {
     resume = chosen.resume;
     title = chosen.title ?? "";
     sharedId = chosen.shared;
+    if (chosen.cloud) {
+      // A new session at Anthropic: made there first, then joined like any shared one.
+      tabletStatus = "starting a cloud session…";
+      (view as View | null)?.invalidate();
+      try {
+        // Named for where it runs, not for this Mac, with the time to tell them apart: cloud-14dec-0312.
+        const now = new Date();
+        title = `cloud-${now.getDate()}${now.toLocaleString("en", { month: "short" }).toLowerCase()}-${String(now.getHours()).padStart(2, "0")}${String(now.getMinutes()).padStart(2, "0")}`;
+        sharedId = await createCloud(title, SURFACE_NOTE);
+      } catch (e) {
+        say(`[no cloud session: ${e instanceof Error ? e.message : String(e)}]`);
+        continue;
+      }
+      break;
+    }
     if (!resume) break;
     if (chosen.ours || sharedId) {
       await showHistory(resume, cwd); // show where it left off
@@ -687,7 +709,7 @@ async function chooseSession(): Promise<void> {
  * one. The tablet shows a page of sessions at a time (Left and Right turn
  * the page); "New session" there leads to the folders, paged the same way.
  */
-async function pickStart(): Promise<{ cwd: string; resume?: string; ours?: boolean; shared?: string; title?: string }> {
+async function pickStart(): Promise<{ cwd: string; resume?: string; ours?: boolean; shared?: string; cloud?: boolean; title?: string }> {
   tabletStatus = "Resume a session";
   // The tablet's list needs its size; do not wait for ever for a tablet that is not there.
   if (tablet && !tabletSeen) await Promise.race([tablet.hello().catch(() => {}), new Promise((r) => setTimeout(r, 20_000))]);
@@ -748,7 +770,7 @@ async function pickStart(): Promise<{ cwd: string; resume?: string; ours?: boole
       continue;
     }
     const entry = /^\d+$/.test(text) ? list[Number(text) - 1] : undefined;
-    if (entry) return { cwd: entry.cwd, resume: entry.resume, ours: entry.ours, ...(entry.shared ? { shared: entry.shared } : {}), ...(entry.resume ? { title: entry.label } : {}) };
+    if (entry) return { cwd: entry.cwd, resume: entry.resume, ours: entry.ours, ...(entry.shared ? { shared: entry.shared } : {}), ...(entry.cloud ? { cloud: true } : {}), ...(entry.resume || entry.shared ? { title: entry.label } : {}) };
     const folder = resolve(text.replace(/^~(?=$|\/)/, process.env.HOME ?? "~"));
     if (text !== "" && existsSync(folder)) return { cwd: folder };
     say(`[not a number on the list or a folder that exists: ${text}]`);
