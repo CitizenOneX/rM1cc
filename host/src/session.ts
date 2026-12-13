@@ -53,6 +53,14 @@ export type SessionEvents = {
 
 export class ApiKeyCredentialError extends Error {}
 
+/** What Claude needs to know about where its words end up. */
+const SURFACE_NOTE = `
+The user is reading this conversation on a small black-and-white e-ink tablet, usually away from the computer that runs your tools. They cannot see that computer's screen.
+- Never open anything in an application on the computer: no \`open\`, \`xdg-open\`, \`qlmanage\`, image viewers, browsers or editors, and no plotting calls that show a window (save to a file instead). Scripts and other commands run as normal.
+- Images cannot be shown on the tablet yet. If you make one, say where the file was saved and describe in words what it shows.
+- Keep replies compact: lines are short, and wide tables or long code listings are hard to read there.
+`;
+
 export type SessionOptions = {
   cwd: string;
   permissionMode?: PermissionMode;
@@ -97,7 +105,7 @@ export class Session {
         cwd: opts.cwd,
         env,
         permissionMode: opts.permissionMode ?? "default",
-        systemPrompt: { type: "preset", preset: "claude_code" },
+        systemPrompt: { type: "preset", preset: "claude_code", append: SURFACE_NOTE },
         includePartialMessages: true,
         canUseTool,
         ...(opts.continueLast ? { continue: true } : {}),
