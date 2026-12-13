@@ -41,6 +41,10 @@ const SYMBOLS = [
   ["$", "%", "^", "|", "~", "`"],
 ];
 const SYM_ROWS = SYMBOLS.length * 2;
+/** The on-screen keyboard. Its labels are capitals, as on a real one; what a key types follows Shift. */
+const QWERTY = ["qwertyuiop", "asdfghjkl", "zxcvbnm"].map((row) => [...row]);
+const KEY_W = 4;
+const QWERTY_ROWS = QWERTY.length * 2;
 
 /** Break text into lines of at most `width` cells, at spaces where possible. */
 export function wrap(text: string, width: number): string[] {
@@ -103,7 +107,7 @@ export function inputLines(text: string, cols: number, rows = INPUT_ROWS): strin
 }
 
 /** "fix": choosing what the last stroke should have been. */
-export type WriterMode = "abc" | "sym" | "draw" | "fix";
+export type WriterMode = "abc" | "keys" | "sym" | "draw" | "fix";
 const FIX_KEYS = ["abcdefghijkl", "mnopqrstuvwx", "yz0123456789"].map((row) => [...row]);
 export type WriterState = {
   mode: WriterMode;
@@ -126,7 +130,7 @@ function writerHeader(cols: number, w: WriterState): Line {
   if (w.mode === "abc") {
     put(0, "letters");
     put(digitsCol, "digits");
-  } else {
+  } else if (w.mode === "sym") {
     put(0, "symbols");
   }
   const middle = w.note ?? w.title ?? (w.strokes > 0 ? "+ drawing" : "");
@@ -144,7 +148,7 @@ function inputBlockLines(cols: number, text: string): Line[] {
 /** Layout of the writing panel. Exported for tests. */
 export function layoutWriter(cols: number, rows: number, w: WriterState): PanelLayout & { headerRow: number; inputRow: number } {
   const keyRow = rows - SOFT_ROWS;
-  const boxRows = w.mode === "draw" ? DRAW_ROWS : w.mode === "sym" ? SYM_ROWS : WRITE_ROWS;
+  const boxRows = w.mode === "draw" ? DRAW_ROWS : w.mode === "sym" ? SYM_ROWS : w.mode === "keys" ? QWERTY_ROWS : WRITE_ROWS;
   const boxTop = keyRow - boxRows;
   const inputRow = boxTop - INPUT_ROWS;
   const headerRow = inputRow - 1;
@@ -153,23 +157,49 @@ export function layoutWriter(cols: number, rows: number, w: WriterState): PanelL
     { k: "rule", row: top },
     { k: "text", col: 0, row: headerRow, lines: [writerHeader(cols, w), ...inputBlockLines(cols, w.draft.text)] },
   ];
-  const names: [id: string, label: string, icon?: string][] =
+  // Each key: id, label, width in cells (the last takes what is left), icon.
+  type Key = [id: string, label: string, w: number, icon?: string];
+  const abc = (kw: number): Key => ["abc", "abc", kw, "strokes"];
+  const draw = (kw: number): Key => ["draw", "Draw", kw, "pen"];
+  const names: Key[] =
     w.mode === "draw"
-      ? [["close", "Close"], ["abc", "abc", "strokes"], ["undo", "Undo"], ["clear", "Clear"], ["send", "Send"]]
+      ? [["close", "Close", 8], abc(6), ["keys", "Kbd", 6], ["undo", "Undo", 8], ["clear", "Clear", 8], ["send", "Send", 0]]
       : w.mode === "abc"
-        ? [["close", "Close"], ["sym", "?123"], ["draw", "Draw", "pen"], ["help", "Help"], ["fix", "Fix"], ["back", "Bksp"], ["space", "Space"], ["send", "Send"]]
-        : [["close", "Close"], ["abc", "abc", "strokes"], ["draw", "Draw", "pen"], ["back", "Bksp"], ["space", "Space"], ["send", "Send"]];
-  const kw = Math.floor(cols / (w.mode === "abc" ? 8 : 6));
-  const keys: SoftKey[] = names.map(([id, label, icon], i) => ({
-    id: `w:${id}`,
-    label,
-    ...(icon ? { icon } : {}),
-    col: i * kw,
-    row: keyRow,
-    // The last key takes what is left (Send is double width when drawing).
-    w: i === names.length - 1 ? cols - i * kw : kw,
-    h: SOFT_ROWS,
-  }));
+        ? [["close", "Close", 6], ["sym", "?123", 6], draw(4), ["keys", "Kbd", 4], ["help", "Help", 5], ["fix", "Fix", 4], ["back", "Bksp", 5], ["space", "Space", 6], ["send", "Send", 0]]
+        : w.mode === "keys"
+          ? [["close", "Close", 7], ["sym", "?123", 7], abc(6), draw(4), [",", ",", 3], ["space", "Space", 10], [".", ".", 3], ["send", "Send", 0]]
+          : [["close", "Close", 7], abc(6), draw(4), ["keys", "Kbd", 5], ["back", "Bksp", 7], ["space", "Space", 8], ["send", "Send", 0]];
+  let col = 0;
+  const keys: SoftKey[] = names.map(([id, label, kw, icon], i) => {
+    const key = {
+      id: id.length === 1 ? `s:${id}` : `w:${id}`,
+      label,
+      ...(icon ? { icon } : {}),
+      col,
+      row: keyRow,
+      w: i === names.length - 1 ? cols - col : kw,
+      h: SOFT_ROWS,
+    };
+    col += kw;
+    return key;
+  });
+  if (w.mode === "keys") {
+    // Ten letters wide, centred; Shift and Bksp at the ends of the last row.
+    const wide = QWERTY[0]!.length * KEY_W;
+    const left = Math.floor((cols - wide) / 2);
+    const SIDE = 7;
+    QWERTY.forEach((line, r) => {
+      const last = r === QWERTY.length - 1;
+      const start = left + Math.floor((wide - line.length * KEY_W) / 2);
+      const row = boxTop + r * 2;
+      line.forEach((ch, c) => keys.push({ id: `q:${ch}`, label: ch.toUpperCase(), col: start + c * KEY_W, row, w: KEY_W, h: 2 }));
+      if (last) {
+        keys.push({ id: "w:shift", label: "Shift", col: start - SIDE, row, w: SIDE, h: 2 });
+        keys.push({ id: "w:back", label: "Bksp", col: start + line.length * KEY_W, row, w: SIDE, h: 2 });
+      }
+    });
+    return { top_row: top, blocks, keys, headerRow, inputRow };
+  }
   if (w.mode === "sym" || w.mode === "fix") {
     const grid = w.mode === "sym" ? SYMBOLS : FIX_KEYS;
     const prefix = w.mode === "sym" ? "s" : "f";
@@ -281,6 +311,8 @@ export class Panel {
   #answer: { resolve: (text: string | null) => void; saved: Draft } | null = null;
   /** The last handwritten stroke: what it was read as, and the draft before it. */
   #last: { before: Draft } | null = null;
+  /** The way of entering text used last: strokes or the keyboard. */
+  #textMode: "abc" | "keys" = "abc";
   #h: PanelHandlers;
 
   constructor(tablet: Tablet, handlers: PanelHandlers) {
@@ -348,7 +380,7 @@ export class Panel {
     this.#last = null;
     // Opens for drawing (handwriting a prompt as a picture is the usual way
     // in), unless there is typed text waiting and no drawing.
-    const mode: WriterMode = this.#draft.text !== "" && this.#strokes === 0 ? "abc" : "draw";
+    const mode: WriterMode = this.#draft.text !== "" && this.#strokes === 0 ? this.#textMode : "draw";
     this.#writer = this.#writer ? null : { mode, draft: this.#draft, strokes: this.#strokes };
     if (!this.#open) this.#send();
   }
@@ -366,7 +398,7 @@ export class Panel {
     return new Promise((resolve) => {
       this.#answer = { resolve, saved: this.#draft };
       this.#draft = { text: initial, shift: 0 };
-      this.#writer = { mode: "abc", draft: this.#draft, strokes: this.#strokes, title };
+      this.#writer = { mode: this.#textMode, draft: this.#draft, strokes: this.#strokes, title };
       signal?.addEventListener("abort", () => this.#answer?.resolve === resolve && this.#endAnswer(null), { once: true });
       if (!this.#open) this.#send();
     });
@@ -453,6 +485,7 @@ export class Panel {
       this.#last = null;
       return this.#sendRows(false);
     }
+    if (key.startsWith("q:")) return this.#glyph(key.slice(2));
     if (key.startsWith("f:") && this.#last) {
       // The last stroke should have been this character: put the text
       // right, and have the tablet remember the stroke.
@@ -470,9 +503,11 @@ export class Panel {
       case "w:close":
         return this.toggleWriter();
       case "w:abc":
+      case "w:keys":
       case "w:sym":
       case "w:draw":
         w.mode = key.slice(2) as WriterMode;
+        if (w.mode === "abc" || w.mode === "keys") this.#textMode = w.mode;
         w.help = false;
         return this.#send();
       case "w:help":
@@ -485,6 +520,7 @@ export class Panel {
         return this.#send();
       case "w:back":
       case "w:space":
+      case "w:shift":
         return this.#glyph(key.slice(2));
       case "w:undo":
       case "w:clear":

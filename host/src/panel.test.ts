@@ -154,7 +154,7 @@ test("the writing panel: keys under the box, symbols replace the box", () => {
   const abc = layoutWriter(48, 29, { mode: "abc", draft: { text: "", shift: 1 }, strokes: 0 });
   assert.deepEqual(abc.ink, { row: 20, h: 7, mode: "graffiti" });
   assert.equal(abc.top_row, 16);
-  assert.deepEqual(abc.keys.map((k) => k.id), ["w:close", "w:sym", "w:draw", "w:help", "w:fix", "w:back", "w:space", "w:send"]);
+  assert.deepEqual(abc.keys.map((k) => k.id), ["w:close", "w:sym", "w:draw", "w:keys", "w:help", "w:fix", "w:back", "w:space", "w:send"]);
   const header = abc.blocks[1]!;
   assert.ok(header.k === "text" && header.lines[0]![0]!.s.endsWith("Shift") && header.lines[0]![0]!.s.startsWith("letters"));
 
@@ -164,9 +164,37 @@ test("the writing panel: keys under the box, symbols replace the box", () => {
   assert.deepEqual(sym.keys.filter((k) => k.id.startsWith("s:")).slice(0, 10).map((k) => k.label).join(""), "1234567890");
   const draw = layoutWriter(48, 29, { mode: "draw", draft: { text: "", shift: 0 }, strokes: 2 });
   assert.deepEqual(draw.ink, { row: 13, h: 14, mode: "draw" });
-  for (const l of [abc, sym, draw]) {
+  const kbd = layoutWriter(48, 29, { mode: "keys", draft: { text: "", shift: 0 }, strokes: 0 });
+  assert.equal(kbd.ink, undefined);
+  assert.equal(kbd.keys.filter((k) => k.id.startsWith("q:")).map((k) => k.label).join(""), "QWERTYUIOPASDFGHJKLZXCVBNM");
+  for (const l of [abc, sym, draw, kbd]) {
     for (const k of l.keys) assert.ok(k.col >= 0 && k.col + k.w <= 48 && k.row >= l.top_row && k.row + k.h <= 29, k.id);
+    // No two keys overlap, and each bottom row is filled edge to edge.
+    for (const a of l.keys) for (const b of l.keys) assert.ok(a === b || a.row !== b.row || a.col + a.w <= b.col || b.col + b.w <= a.col, `${a.id} ${b.id}`);
+    assert.equal(l.keys.filter((k) => k.row === 27).reduce((n, k) => n + k.w, 0), 48);
   }
+});
+
+test("the keyboard types, follows Shift, and is remembered as the way to write", () => {
+  const t = new FakeTablet();
+  const sent: string[] = [];
+  const p = new Panel(t as never, { onSoftKey() {}, onSubmit: (text) => sent.push(text), onCovered() {} });
+  t.emit("message", { t: "hello", proto: 2, cols: 48, rows: 29, cell_w: 28, cell_h: 60 });
+  p.setLive(true);
+  const tap = (key: string) => t.emit("message", { t: "tap", key });
+  tap("write");
+  tap("w:keys");
+  for (const k of ["w:shift", "q:h", "q:i", "s:,", "w:space", "q:y", "q:o", "q:x", "w:back", "q:u", "s:."]) tap(k);
+  tap("w:send");
+  assert.deepEqual(sent, ["Hi, you."]);
+  // With text waiting, the panel opens on the keyboard again.
+  tap("write");
+  tap("w:keys");
+  tap("q:a");
+  tap("w:close");
+  tap("write");
+  const last = t.sent.filter((m) => m.t === "panel").at(-1) as { keys: { id: string }[] };
+  assert.ok(last.keys.some((k) => k.id === "q:q"));
 });
 
 test("writing on the tablet: strokes, a symbol key, then Send", () => {

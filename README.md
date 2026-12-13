@@ -88,6 +88,11 @@ Keys act when you lift off. Hold one for over a second and a half to cancel.
   character you meant. The text is corrected and the tablet remembers your
   way of drawing it.
 - **?123** gives a page of digit and symbol keys.
+- **Kbd** gives an on-screen keyboard to tap instead. Its keys show
+  capitals, as a real keyboard's do; what they type follows **Shift** (once
+  for one capital, twice for caps lock, shown at the right of the header).
+  Whichever of strokes and keyboard you used last is what opens the next
+  time there is text to write.
 - The panel opens on a big box for handwriting or a sketch. The key with a
   pencil and a letter stroke switches to one-character strokes; the key with
   a pencil alone switches back. **Send** shows it to Claude along
