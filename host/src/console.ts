@@ -37,7 +37,7 @@ import type { Choice, Prompt } from "./panel.ts";
 import type { TabletMsg } from "./proto.ts";
 import { recent, remember } from "./prompts.ts";
 import { Coverage, Measure } from "./glyphs.ts";
-import { ago, history, kebab, namePrefix, topicWords, nameSession, place, rememberOwn, sessionFile, sessionStamp, sessionTitle, starts, tilde } from "./sessions.ts";
+import { ago, history, remoteHistory, kebab, namePrefix, topicWords, nameSession, place, rememberOwn, sessionFile, sessionStamp, sessionTitle, starts, tilde } from "./sessions.ts";
 import { loadImage, pngBitmap } from "./image.ts";
 import { setPictures } from "./layout.ts";
 import { strokesToPng } from "./png.ts";
@@ -607,8 +607,8 @@ function addUser(text: string, drawings: Buffer[]): void {
 }
 
 /** Put the end of a stored conversation on the page. */
-async function showHistory(id: string, dir: string): Promise<void> {
-  const messages = await history(id, dir).catch(() => []);
+async function showHistory(id: string, dir: string, fromService = false): Promise<void> {
+  const messages = await (fromService ? remoteHistory(id) : history(id, dir)).catch(() => []);
   transcript.clear();
   for (const m of messages) {
     if (m.role === "user") addUser(m.text, m.images);
@@ -693,6 +693,11 @@ async function chooseSession(): Promise<void> {
         say(`[no cloud session: ${e instanceof Error ? e.message : String(e)}]`);
         continue;
       }
+      break;
+    }
+    // A cloud session: nothing on this Mac has its conversation, the service does.
+    if (sharedId && !resume) {
+      await showHistory(sharedId, cwd, true);
       break;
     }
     if (!resume) break;

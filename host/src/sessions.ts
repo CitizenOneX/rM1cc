@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
-import { cloudSessions, sharedSessions } from "./shared.ts";
+import { cloudSessions, sharedSessions, storedMessages } from "./shared.ts";
 import { getSessionInfo, getSessionMessages, listSessions, renameSession } from "@anthropic-ai/claude-agent-sdk";
 
 /** `label` and `sub` are the two lines of the tablet's list entry; `plain` is a terminal line. */
@@ -273,16 +273,28 @@ export type Past = { role: "user" | "assistant"; text: string; images: Buffer[] 
 
 /** The last few exchanges of a session, oldest first, for showing where it left off. */
 export async function history(sessionId: string, dir: string, last = 30): Promise<Past[]> {
+  return pastOf(await getSessionMessages(sessionId, { dir }), last);
+}
+
+/** The last few exchanges of a cloud session, from what the service stores of it. */
+export async function remoteHistory(id: string, last = 30): Promise<Past[]> {
+  return pastOf(await storedMessages(id), last);
+}
+
+type Stored = { type: string; message?: unknown; parent_tool_use_id?: string | null; isSynthetic?: boolean };
+
+/** The conversation in stored messages, oldest first: prompts and replies, without tool calls and their results. */
+export function pastOf(messages: readonly Stored[], last = 30): Past[] {
   const out: Past[] = [];
-  for (const m of await getSessionMessages(sessionId, { dir })) {
-    if (m.type === "system" || m.parent_tool_use_id) continue;
+  for (const m of messages) {
+    if ((m.type !== "user" && m.type !== "assistant") || m.parent_tool_use_id || m.isSynthetic) continue;
     const text = textOf(m.message).trim();
     const images = m.type === "user" ? imagesOf(m.message) : [];
     // Reminders and command wrappers the harness adds are not conversation.
     if ((text === "" && images.length === 0) || (m.type === "user" && text.startsWith("<"))) continue;
     const prev = out.at(-1);
     if (prev && prev.role === m.type && m.type === "assistant") prev.text += `\n\n${text}`;
-    else out.push({ role: m.type, text, images });
+    else out.push({ role: m.type as Past["role"], text, images });
   }
   return out.slice(-last);
 }

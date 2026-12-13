@@ -132,6 +132,20 @@ export async function retitle(id: string, title: string): Promise<void> {
   cloudList = null;
 }
 
+/**
+ * What the service stores of a session's conversation, oldest first: its
+ * newest 1,000 events (the most one request returns), as messages.
+ */
+export async function storedMessages(id: string): Promise<{ type: string; message?: unknown; parent_tool_use_id?: string | null; isSynthetic?: boolean }[]> {
+  const r = await fetch(`${API}/v1/code/sessions/${id}/events?limit=1000`, { headers: headers(), signal: AbortSignal.timeout(15_000) });
+  if (!r.ok) throw new Error(`the session's events could not be read (HTTP ${r.status})`);
+  const events = ((await r.json()) as { data?: { payload?: { type?: unknown } }[] }).data ?? [];
+  return events
+    .map((e) => e.payload)
+    .filter((p): p is { type: string } => typeof p?.type === "string")
+    .reverse();
+}
+
 /** Attach to the shared session `id` as a client. `from`: the last event already seen, to continue after it. */
 export function attach(id: string, prompt: AsyncIterable<SDKUserMessage>, canUseTool: CanUseTool, from = 0): Query {
   const base = `${API}/v1/code/sessions/${id}`;
