@@ -21,8 +21,15 @@ export type Prompt = {
   choices: Choice[];
   /** "row": side by side, tall (permission answers). "stack": one per line (question options). */
   layout: "row" | "stack";
+  /** Keys for the bottom row while the prompt is open (a list's "next page", say). */
+  foot?: Choice[];
 };
 export type PanelLayout = { top_row: number; blocks: Block[]; keys: SoftKey[]; ink?: InkArea; card?: boolean };
+
+/** How many two-line entries a stacked list can show at once on a grid of `rows`. */
+export function listRoom(rows: number): number {
+  return Math.max(1, Math.floor((rows - SOFT_ROWS - 2) / STACK_KEY_H));
+}
 
 /** Grid rows taken by the bottom key row. */
 export const SOFT_ROWS = 2;
@@ -253,6 +260,12 @@ export function layoutPanel(
   if (!prompt) return { top_row: softRow, blocks: [], keys };
 
   const { spec, seq } = prompt;
+  if (spec.foot) {
+    const n = spec.foot.length;
+    const w = Math.floor(cols / n);
+    keys.length = 0;
+    spec.foot.forEach((c, i) => keys.push({ id: `p${seq}:${c.id}`, label: c.label, col: i * w, row: softRow, w: i === n - 1 ? cols - i * w : w, h: SOFT_ROWS }));
+  }
   const n = spec.choices.length;
   // A heading has a blank row above it, so what follows reads as a separate block.
   const stackH = (c: Choice) => (c.gap ? 1 : c.heading ? 2 : STACK_KEY_H);

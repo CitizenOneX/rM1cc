@@ -110,37 +110,61 @@ export function sessionStamp(file: string): string {
   }
 }
 
-/**
- * Recent sessions first, then folders: the ones in FOLDERS_FILE, then the
- * folders of the recent sessions.
- */
-export async function starts(maxSessions = 5, maxFolders = 5): Promise<Start[]> {
-  const all = await listSessions({ limit: 40 });
-  const own = ownSessions();
-  const sessions = all.filter((s) => s.cwd && existsSync(s.cwd) && !s.archived);
-  const out: Start[] = sessions
-    .slice(0, maxSessions)
-    .map((s) => ({
-      label: s.summary.replace(/\s+/g, " ").trim().slice(0, 120),
-      sub: `${place(s.cwd!)}  -  ${Date.now() - s.lastModified < 90_000 ? "just now" : `${ago(s.lastModified)} ago`}${own.has(s.sessionId) ? "" : "  -  read-only"}`,
-      ours: own.has(s.sessionId),
-      plain: `${s.summary.replace(/\s+/g, " ").trim().slice(0, 60)}  (${tilde(s.cwd!)}, ${ago(s.lastModified)} ago)`,
-      cwd: s.cwd!,
-      resume: s.sessionId,
-    }));
-  const folders: string[] = [];
-  const add = (p: string) => {
-    const full = resolve(home(p));
-    if (existsSync(full) && !folders.includes(full)) folders.push(full);
-  };
-  if (existsSync(FOLDERS_FILE)) {
-    for (const line of readFileSync(FOLDERS_FILE, "utf8").split("\n")) {
-      if (line.trim() !== "" && !line.trim().startsWith("#")) add(line.trim());
-    }
+/** Claude Code's own worktrees for its agents: not places to work from the tablet. */
+export function internal(cwd: string): boolean {
+  return /\/\.claude\/worktrees(\/|$)/.test(cwd);
+}
+
+/** The folders that Remote Control servers (`claude rc`) are running in: the projects in use on this Mac. */
+export function remoteControlFolders(): string[] {
+  try {
+    const pids = execFileSync("ps", ["-axo", "pid=,command="], { encoding: "utf8" })
+      .split("\n")
+      .map((l) => /^\s*(\d+)\s+claude\s+(rc|remote-control)(\s|$)/.exec(l)?.[1])
+      .filter((pid): pid is string => pid !== undefined);
+    if (pids.length === 0) return [];
+    // lsof prints "n<path>" for each process's working directory.
+    return execFileSync("lsof", ["-a", "-d", "cwd", "-Fn", "-p", pids.join(",")], { encoding: "utf8" })
+      .split("\n")
+      .filter((l) => l.startsWith("n/"))
+      .map((l) => l.slice(1));
+  } catch {
+    return [];
   }
-  for (const s of sessions) add(s.cwd!);
-  for (const f of folders.slice(0, maxFolders)) out.push({ label: place(f), sub: tilde(f), plain: tilde(f), cwd: f });
+}
+
+/** Folders to offer for a new session, in order, from these sources. Exported for tests. */
+export function folderList(pinned: string[], servers: string[], recent: string[], exists: (p: string) => boolean = existsSync): string[] {
+  const out: string[] = [];
+  for (const p of [...pinned, ...servers.slice().sort((a, b) => place(a).toLowerCase().localeCompare(place(b).toLowerCase())), ...recent]) {
+    const full = resolve(home(p));
+    if (!internal(full) && exists(full) && !out.includes(full)) out.push(full);
+  }
   return out;
+}
+
+/**
+ * What the start screen offers. Sessions: recent ones, newest first.
+ * Folders for a new session: the ones in FOLDERS_FILE, then those with a
+ * Remote Control server running, then the folders of the recent sessions.
+ */
+export async function starts(): Promise<{ sessions: Start[]; folders: Start[] }> {
+  const all = await listSessions({ limit: 80 });
+  const own = ownSessions();
+  const recent = all.filter((s) => s.cwd && existsSync(s.cwd) && !s.archived && !internal(s.cwd));
+  const sessions: Start[] = recent.map((s) => ({
+    label: s.summary.replace(/\s+/g, " ").trim().slice(0, 120),
+    sub: `${place(s.cwd!)}  -  ${Date.now() - s.lastModified < 90_000 ? "just now" : `${ago(s.lastModified)} ago`}${own.has(s.sessionId) ? "" : "  -  read-only"}`,
+    ours: own.has(s.sessionId),
+    plain: `${s.summary.replace(/\s+/g, " ").trim().slice(0, 60)}  (${tilde(s.cwd!)}, ${ago(s.lastModified)} ago)`,
+    cwd: s.cwd!,
+    resume: s.sessionId,
+  }));
+  const pinned = existsSync(FOLDERS_FILE)
+    ? readFileSync(FOLDERS_FILE, "utf8").split("\n").map((l) => l.trim()).filter((l) => l !== "" && !l.startsWith("#"))
+    : [];
+  const folders = folderList(pinned, remoteControlFolders(), recent.map((s) => s.cwd!)).map((f) => ({ label: place(f), sub: tilde(f), plain: tilde(f), cwd: f }));
+  return { sessions, folders };
 }
 
 /** The text of a stored message, leaving out tool calls and their results. */

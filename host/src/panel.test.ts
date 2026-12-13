@@ -342,3 +342,14 @@ test("a prompt: Write and Home wait, and a withdrawn request is not shown", asyn
   p.dismiss();
   assert.equal(await pick, null);
 });
+
+test("a list prompt: its own keys in the bottom row, and as many entries as fit", async () => {
+  const { listRoom } = await import("./panel.ts");
+  const room = listRoom(29);
+  assert.equal(room, 12);
+  const choices = Array.from({ length: room }, (_, i) => ({ id: String(i + 1), label: `s${i}`, sub: "x", left: true }));
+  const l = layoutPanel(48, 29, "none", { spec: { title: "Resume a session", body: "", choices, layout: "stack", foot: [{ id: "prev", label: "<" }, { id: "new", label: "New session" }, { id: "next", label: ">" }] }, seq: 7 });
+  assert.ok(l.top_row >= 0);
+  assert.deepEqual(l.keys.filter((k) => k.row === 27).map((k) => k.id), ["p7:prev", "p7:new", "p7:next"]);
+  assert.equal(l.keys.filter((k) => k.row < 27).length, room);
+});

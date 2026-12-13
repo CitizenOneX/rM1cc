@@ -30,8 +30,9 @@ import { homedir } from "node:os";
 import type { PermissionMode, PermissionResult } from "@anthropic-ai/claude-agent-sdk";
 import { ApiKeyCredentialError, Session } from "./session.ts";
 import type { PermissionRequest } from "./session.ts";
-import { Panel, SOFT_ROWS } from "./panel.ts";
+import { Panel, SOFT_ROWS, listRoom } from "./panel.ts";
 import type { Choice, Prompt } from "./panel.ts";
+import type { TabletMsg } from "./proto.ts";
 import { Coverage, Measure } from "./glyphs.ts";
 import { history, kebab, namePrefix, topicWords, nameSession, place, rememberOwn, sessionFile, sessionStamp, sessionTitle, starts, tilde } from "./sessions.ts";
 import { loadImage, pngBitmap } from "./image.ts";
@@ -130,8 +131,9 @@ async function askBoth(
   mine.abort(); // closes the tablet prompt if the Mac answered
   if (answer === null || "tap" in answer) {
     pendingAnswer = null;
-    const label = answer && tabletPrompt.choices.find((c) => !c.heading && c.id === answer.tap)?.label.replace(/\s+/g, " ");
-    say(answer ? `(tablet: ${label})` : signal.aborted ? "(request withdrawn)" : "(dismissed on the tablet)");
+    const label = answer && [...tabletPrompt.choices, ...(tabletPrompt.foot ?? [])].find((c) => !c.heading && c.id === answer.tap)?.label.replace(/\s+/g, " ");
+    // A list that is only turning its page has nothing to report.
+    if (answer || !tabletPrompt.foot) say(answer ? `(tablet: ${label})` : signal.aborted ? "(request withdrawn)" : "(dismissed on the tablet)");
   }
   return answer;
 }
@@ -289,6 +291,7 @@ function startTablet(): void {
       transcript.setMeasure(process.env.RM1CC_MONO ? Measure.cells() : new Measure(m.cell_w, m.prose, m.prose_bold));
       transcript.setWidth(m.cols);
       cell = { w: m.cell_w, h: m.cell_h, cols: m.cols };
+      gridRows = m.rows;
       const grey = (m.grey ?? 1) >= 4 && !process.env.RM1CC_NO_GREY;
       setPictures({ rowH: m.cell_h, load: (src, maxW) => loadImage(imagePath(src), maxW, PICTURE_ROWS * m.cell_h, grey) });
       view?.invalidate();
@@ -485,6 +488,8 @@ const PICTURE_ROWS = 16;
 const DRAWING_ROWS = 6;
 /** The tablet's text cell and grid width, once it has said hello. */
 let cell: { w: number; h: number; cols: number } | null = null;
+/** The tablet's grid height, for how long a list fits; a guess until it says. */
+let gridRows = 29;
 
 /** Where an image named in a reply is: a file on this computer, or its web address as it is. */
 function imagePath(src: string): string {
@@ -595,33 +600,67 @@ async function chooseSession(): Promise<void> {
   (view as View | null)?.showLatest();
 }
 
-/** Ask, here and on the tablet, which session to pick up or where to start one. */
+/**
+ * Ask, here and on the tablet, which session to resume or where to start
+ * one. The tablet shows a page of sessions at a time (Left and Right turn
+ * the page); "New session" there leads to the folders, paged the same way.
+ */
 async function pickStart(): Promise<{ cwd: string; resume?: string; ours?: boolean; title?: string }> {
   tabletStatus = "choose a session";
   // The tablet's list needs its size; do not wait for ever for a tablet that is not there.
   if (tablet && !tabletSeen) await Promise.race([tablet.hello().catch(() => {}), new Promise((r) => setTimeout(r, 20_000))]);
-  const never = new AbortController().signal;
+  let showing: "sessions" | "folders" = "sessions";
+  let page = 0;
+  let listed = false;
   for (;;) {
-    const list = await starts();
-    const firstFolder = list.findIndex((e) => !e.resume);
-    const NEW = "Start a new session in";
-    const choices: Choice[] = [];
-    if (firstFolder !== 0) say("\nPick up a session:");
-    list.forEach((e, i) => {
-      if (i === firstFolder) {
-        say(`${NEW}:`);
-        if (i > 0) choices.push({ id: "", label: NEW, heading: true });
-      }
-      say(`  ${i + 1}. ${e.plain}`);
-      choices.push({ id: String(i + 1), label: e.label, sub: e.sub, left: true });
-    });
+    const { sessions, folders } = await starts();
+    const list = [...sessions, ...folders];
+    if (!listed) {
+      // The terminal has room for everything at once, numbered straight through.
+      if (sessions.length > 0) say("\nResume a session:");
+      sessions.forEach((e, i) => say(`  ${i + 1}. ${e.plain}`));
+      say("Start a new session in:");
+      folders.forEach((e, i) => say(`  ${sessions.length + i + 1}. ${e.plain}`));
+      listed = true;
+    }
+    if (sessions.length === 0) showing = "folders";
+    const from = showing === "sessions" ? 0 : sessions.length;
+    const shown = showing === "sessions" ? sessions : folders;
+    const room = listRoom(gridRows);
+    const pages = Math.max(1, Math.ceil(shown.length / room));
+    page = Math.min(Math.max(page, 0), pages - 1);
+    const choices: Choice[] = shown
+      .slice(page * room, (page + 1) * room)
+      .map((e, i) => ({ id: String(from + page * room + i + 1), label: e.label, sub: e.sub, left: true }));
+    const foot: Choice[] = [
+      ...(pages > 1 ? [{ id: "prev", label: page > 0 ? "<" : "" }] : []),
+      showing === "sessions" ? { id: "new", label: "New session" } : sessions.length > 0 ? { id: "back", label: "Back" } : { id: "", label: "" },
+      ...(pages > 1 ? [{ id: "next", label: page < pages - 1 ? ">" : "" }] : []),
+    ];
+    const what = showing === "sessions" ? "Resume a session" : "Start a new session in";
+    // Left and Right on the tablet turn the page: the list is asked afresh.
+    const turned = new AbortController();
+    const onKey = (m: TabletMsg) => {
+      if (m.t !== "key" || (m.key !== "left" && m.key !== "right")) return;
+      const next = page + (m.key === "left" ? -1 : 1);
+      if (next < 0 || next >= pages) return;
+      page = next;
+      turned.abort();
+    };
+    tablet?.on("message", onKey);
     const answer = await askBoth(
       "number, or a folder for a new session> ",
-      { title: firstFolder === 0 ? NEW : "Pick up a session", body: "", choices, layout: "stack" },
-      never,
+      { title: pages > 1 ? `${what}  -  page ${page + 1} of ${pages}` : what, body: "", choices, layout: "stack", foot },
+      turned.signal,
     );
-    if (answer === null) continue; // dismissed on the tablet: ask again
+    tablet?.off("message", onKey);
+    if (answer === null) continue; // a page turned, or dismissed on the tablet: ask again
     const text = "tap" in answer ? answer.tap : answer.line.trim();
+    if ("tap" in answer && ["new", "back", "prev", "next", ""].includes(text)) {
+      if (text === "new" || text === "back") [showing, page] = [text === "new" ? "folders" : "sessions", 0];
+      else page += text === "prev" ? -1 : text === "next" ? 1 : 0;
+      continue;
+    }
     const entry = /^\d+$/.test(text) ? list[Number(text) - 1] : undefined;
     if (entry) return { cwd: entry.cwd, resume: entry.resume, ours: entry.ours, ...(entry.resume ? { title: entry.label } : {}) };
     const folder = resolve(text.replace(/^~(?=$|\/)/, process.env.HOME ?? "~"));

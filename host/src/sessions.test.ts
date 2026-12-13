@@ -31,3 +31,16 @@ test("session names: hyphenated lower case, with a machine and repository prefix
   assert.equal(topicWords("The"), "the");
   assert.match(namePrefix("/nonexistent/some-repo"), /^[a-z0-9-]+-some-repo-$/);
 });
+
+test("folders for a new session: pinned, then Remote Control servers, then recent; no internal worktrees", async () => {
+  const { folderList, internal } = await import("./sessions.ts");
+  assert.equal(internal("/p/webapp/.bare/.claude/worktrees/agent-1"), true);
+  assert.equal(internal("/p/webapp/main"), false);
+  const got = folderList(
+    ["/p/pinned"],
+    ["/p/rc-b", "/p/rc-a"],
+    ["/p/recent", "/p/rc-a", "/p/x/.claude/worktrees/w", "/p/gone"],
+    (p) => p !== "/p/gone",
+  );
+  assert.deepEqual(got, ["/p/pinned", "/p/rc-a", "/p/rc-b", "/p/recent"]);
+});
