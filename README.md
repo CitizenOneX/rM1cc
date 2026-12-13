@@ -16,11 +16,12 @@ a reMarkable 1 with OS 3.29.1.0 and macOS.
 | <img src="docs/img/conversation.png" width="250"> | <img src="docs/img/diagram.png" width="250"> | <img src="docs/img/photo.png" width="250"> |
 | A reply: Markdown set as pages of text, no scrolling | A diagram Claude made, shown in the reply | A photograph from the web, in sixteen greys |
 | <img src="docs/img/draw.png" width="250"> | <img src="docs/img/strokes.png" width="250"> | <img src="docs/img/keyboard.png" width="250"> |
-| Write and sketch a prompt by hand; Claude reads the picture | One character per stroke, with the reference card | Or tap a keyboard |
+| Write and sketch a prompt by hand; Claude reads the picture | One character per stroke, with the reference card | Or tap a keyboard. Above it, the answer to the sketch |
 | <img src="docs/img/sessions.png" width="250"> | <img src="docs/img/permission.png" width="250"> | <img src="docs/img/menu.png" width="250"> |
 | Resume any Claude Code session on the Mac, or start one | Permission requests and questions become keys | The `...` menu: permission mode, names, earlier prompts |
 
-The pictures are copies of the tablet's framebuffer, not photographs.
+The pictures are copies of the tablet's framebuffer, not photographs. Session
+names from other projects are blurred.
 
 ## What it does
 
