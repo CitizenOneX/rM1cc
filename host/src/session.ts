@@ -164,6 +164,9 @@ export class Session {
     }
   }
 
+  /** Whether the text of the assistant message now arriving has been passed on as it streamed. */
+  #streamed = false;
+
   /** Pump the SDK's message stream until the session ends. */
   async run(): Promise<void> {
     for await (const msg of this.#query) {
@@ -196,6 +199,7 @@ export class Session {
           if (msg.parent_tool_use_id !== null) break;
           const ev = msg.event;
           if (ev.type === "content_block_delta" && ev.delta.type === "text_delta") {
+            this.#streamed = true;
             this.#events.onText(ev.delta.text);
           }
           break;
@@ -204,7 +208,11 @@ export class Session {
           if (msg.parent_tool_use_id !== null) break;
           for (const block of msg.message.content) {
             if (block.type === "tool_use") this.#events.onToolUse(block.name, block.input);
+            // Text that was never streamed: what a slash command answered
+            // with (/context, /cost), which Claude Code writes itself.
+            else if (block.type === "text" && !this.#streamed) this.#events.onText(block.text);
           }
+          this.#streamed = false;
           break;
         case "result":
           this.#events.onTurnEnd({

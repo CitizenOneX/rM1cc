@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { test } from "node:test";
-import { Panel, SOFT_ROWS, applyGlyph, inputLines, layoutPanel, layoutWriter, wrap } from "./panel.ts";
+import { Panel, SOFT_ROWS, applyGlyph, inputLines, layoutPanel, layoutWriter, offerFor, wrap } from "./panel.ts";
 import { strokesToPng } from "./png.ts";
 import { inflateSync } from "node:zlib";
 import type { HostMsg } from "./proto.ts";
@@ -174,6 +174,8 @@ test("the writing panel: keys under the box, symbols replace the box", () => {
   const kbd = layoutWriter(48, 29, { mode: "keys", draft: { text: "", shift: 0 }, strokes: 0 });
   assert.equal(kbd.ink, undefined);
   assert.equal(kbd.keys.filter((k) => k.id.startsWith("q:")).map((k) => k.label).join(""), "QWERTYUIOPASDFGHJKLZXCVBNM");
+  // Comma, full stop and slash follow M on the last row of letters.
+  assert.deepEqual(kbd.keys.filter((k) => k.id.startsWith("s:")).map((k) => [k.label, k.row === kbd.keys.find((q) => q.id === "q:m")!.row]), [[",", true], [".", true], ["/", true]]);
   for (const l of [abc, sym, draw, kbd]) {
     for (const k of l.keys) assert.ok(k.col >= 0 && k.col + k.w <= 48 && k.row >= l.top_row && k.row + k.h <= 29, k.id);
     // No two keys overlap, and each bottom row is filled edge to edge.
@@ -387,4 +389,36 @@ test("a choice that stays keeps the prompt open, and moving the selection redraw
   assert.equal(t.sent.length, before + 1);
   t.emit("message", { t: "tap", key: "p1:c" });
   assert.equal(await answer, "c");
+});
+
+test("a slash offers commands above the text, and a tap writes one out", () => {
+  const usual = ["context", "usage"];
+  const all = ["compact", "code-review", "engineering:code-review", "usage"];
+  assert.deepEqual(offerFor("/", usual, all), ["context", "usage"]);
+  assert.deepEqual(offerFor("/co", usual, all), ["context", "compact", "code-review", "engineering:code-review"]);
+  assert.deepEqual(offerFor("/context ", usual, all), []);
+  assert.deepEqual(offerFor("say /co", usual, all), []);
+
+  const plain = layoutWriter(48, 29, { mode: "keys", draft: { text: "/", shift: 0 }, strokes: 0 });
+  const offered = layoutWriter(48, 29, { mode: "keys", draft: { text: "/", shift: 0 }, strokes: 0, offer: usual });
+  assert.equal(offered.top_row, plain.top_row - 4);
+  assert.deepEqual(offered.keys.filter((k) => k.id.startsWith("c:")).map((k) => [k.label, k.row]), [["/context", plain.top_row - 4], ["/usage", plain.top_row - 2]]);
+
+  const t = fake();
+  const sent: string[] = [];
+  const covered: number[] = [];
+  const p = new Panel(t, { onSoftKey() {}, onCovered: (n) => covered.push(n), onSubmit: (text) => sent.push(text) });
+  p.setLive(true);
+  p.setCommands(usual, all);
+  t.hello();
+  p.write("");
+  const keys = () => (t.sent.at(-1) as { keys: { id: string }[] }).keys.filter((k) => k.id.startsWith("c:")).map((k) => k.id);
+  t.emit("message", { t: "tap", key: "s:/" });
+  assert.deepEqual(keys(), ["c:context", "c:usage"]);
+  t.emit("message", { t: "tap", key: "q:u" });
+  assert.deepEqual(keys(), ["c:usage"]);
+  t.emit("message", { t: "tap", key: "c:usage" });
+  assert.deepEqual(keys(), []);
+  t.emit("message", { t: "tap", key: "w:send" });
+  assert.deepEqual(sent, ["/usage"]);
 });

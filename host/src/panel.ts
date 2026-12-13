@@ -132,7 +132,29 @@ export type WriterState = {
   note?: string;
   /** Shown in the header when what is being written is an answer, not a prompt. */
   title?: string;
+  /** Commands that fit what has been written so far (it starts with a slash): keys above the text, to tap. */
+  offer?: string[];
 };
+
+/** How many commands are offered at once. */
+const OFFER_MAX = 8;
+
+/**
+ * The commands to offer for the text written so far: only while it is a
+ * slash and the start of a name. A bare slash offers the `usual` ones;
+ * after that, names that start with what was typed, then names that
+ * contain it (a skill's name follows its plugin's).
+ */
+export function offerFor(text: string, usual: string[], all: string[]): string[] {
+  const m = /^\/(\S*)$/.exec(text);
+  if (!m) return [];
+  const q = m[1]!.toLowerCase();
+  if (q === "") return usual.slice(0, OFFER_MAX);
+  const names = [...new Set([...usual, ...all])];
+  const starts = names.filter((n) => n.toLowerCase().startsWith(q));
+  const holds = names.filter((n) => !n.toLowerCase().startsWith(q) && n.toLowerCase().includes(q));
+  return [...starts, ...holds].slice(0, OFFER_MAX);
+}
 
 /** The drawing and symbol panels have a header row only to say what an answer is for. */
 function hasHeader(w: WriterState): boolean {
@@ -172,9 +194,12 @@ export function layoutWriter(cols: number, rows: number, w: WriterState): PanelL
   const header = hasHeader(w);
   /** -1: no header row. */
   const headerRow = header ? inputRow - 1 : -1;
-  const top = (header ? headerRow : inputRow) - 1;
+  const ruleRow = (header ? headerRow : inputRow) - 1;
+  // Commands on offer stand above the rule, as many as there is room for.
+  const offer = w.help ? [] : (w.offer ?? []).slice(0, Math.floor(ruleRow / STACK_KEY_H));
+  const top = ruleRow - offer.length * STACK_KEY_H;
   const blocks: Block[] = [
-    { k: "rule", row: top },
+    { k: "rule", row: ruleRow },
     { k: "text", col: 0, row: header ? headerRow : inputRow, lines: [...(header ? [writerHeader(cols, w)] : []), ...inputBlockLines(cols, w.draft.text)] },
   ];
   // Each key: id, label, width in cells (the last takes what is left), icon.
@@ -192,7 +217,7 @@ export function layoutWriter(cols: number, rows: number, w: WriterState): PanelL
       : w.mode === "abc"
         ? [["close", "Close", 6], kbd(5), sym(6), draw(4), ["help", "Help", 5], ["fix", "Fix", 5], back(4), ["space", "Space", 6], ["send", "Send", 0]]
         : w.mode === "keys"
-          ? [["close", "Close", 7], sym(7), draw(4), abc(5), [",", ",", 3], ["space", "Space", 11], [".", ".", 3], ["send", "Send", 0]]
+          ? [["close", "Close", 7], sym(7), draw(4), abc(5), ["space", "Space", 16], ["send", "Send", 0]]
           : [["close", "Close", 7], kbd(5), draw(4), abc(5), back(5), ["space", "Space", 9], ["send", "Send", 0]];
   let col = 0;
   const keys: SoftKey[] = names.map(([id, label, kw, icon], i) => {
@@ -208,6 +233,7 @@ export function layoutWriter(cols: number, rows: number, w: WriterState): PanelL
     col += kw;
     return key;
   });
+  offer.forEach((name, i) => keys.push({ id: `c:${name}`, label: `/${name}`, col: 0, row: top + i * STACK_KEY_H, w: cols, h: STACK_KEY_H, left: true }));
   if (w.mode === "keys") {
     // Backspace ends the top row, as on a real keyboard and well away
     // from Send; each row starts half a key further in; Shift starts the last.
@@ -218,7 +244,11 @@ export function layoutWriter(cols: number, rows: number, w: WriterState): PanelL
       const row = boxTop + r * 2;
       line.forEach((ch, c) => keys.push({ id: `q:${ch}`, label: ch.toUpperCase(), col: start + c * KEY_W, row, w: KEY_W, h: 2 }));
       if (r === 0) keys.push({ id: "w:back", label: "Bksp", icon: "backspace", col: start + line.length * KEY_W, row, w: SIDE, h: 2 });
-      if (r === 2) keys.push({ id: "w:shift", label: "Shift", icon: "shift", col: left, row, w: SIDE, h: 2 });
+      if (r === 2) {
+        keys.push({ id: "w:shift", label: "Shift", icon: "shift", col: left, row, w: SIDE, h: 2 });
+        // After M, as on a real keyboard: the slash is at hand for commands.
+        [...",./"].forEach((ch, c) => keys.push({ id: `s:${ch}`, label: ch, col: start + (line.length + c) * KEY_W, row, w: KEY_W, h: 2 }));
+      }
     });
     return { top_row: top, blocks, keys, headerRow, inputRow };
   }
@@ -354,6 +384,9 @@ export class Panel {
   #last: { before: Draft } | null = null;
   /** The way of entering text used last: strokes or the keyboard. */
   #textMode: "abc" | "keys" = "abc";
+  /** Slash commands: the few offered for a bare slash, and every one that can be typed. */
+  #usual: string[] = [];
+  #commands: string[] = [];
   #h: PanelHandlers;
 
   constructor(tablet: Tablet, handlers: PanelHandlers) {
@@ -394,6 +427,18 @@ export class Panel {
 
   get writing(): boolean {
     return this.#writer !== null;
+  }
+
+  /** The slash commands to offer while one is being written: `usual` for a bare slash, `all` once letters follow. */
+  setCommands(usual: string[], all: string[]): void {
+    this.#usual = usual;
+    this.#commands = all;
+  }
+
+  /** What to offer for the text in the writing panel. Not for an answer, which is not a command. */
+  #offer(): string[] {
+    const w = this.#writer;
+    return !w || this.#answer ? [] : offerFor(w.draft.text, this.#usual, this.#commands);
   }
 
   /** There is now a session to write to (or no longer): the bottom keys are shown only then. */
@@ -552,6 +597,13 @@ export class Panel {
     }
     const w = this.#writer;
     if (!w) return;
+    if (key.startsWith("c:")) {
+      // A command on offer: written out, ready for what follows it or for Send.
+      w.draft.text = `/${key.slice(2)} `;
+      w.draft.shift = 0;
+      this.#last = null;
+      return this.#send();
+    }
     if (key.startsWith("s:")) {
       w.draft.text += key.slice(2);
       this.#last = null;
@@ -654,6 +706,8 @@ export class Panel {
   #sendRows(header: boolean): void {
     const w = this.#writer;
     if (!w || this.#open || this.#rows === 0) return;
+    // The commands on offer changed with the text: the panel changes height.
+    if (this.#offer().join("\n") !== (w.offer ?? []).join("\n")) return this.#send();
     const l = layoutWriter(this.#cols, this.#rows, w);
     const rows = inputLines(w.draft.text, this.#cols).map((s, i) => ({ row: l.inputRow + i, line: [{ s }] }));
     if (header && l.headerRow >= 0) rows.unshift({ row: l.headerRow, line: writerHeader(this.#cols, w) });
@@ -662,6 +716,7 @@ export class Panel {
 
   #send(): void {
     if (this.#rows === 0) return; // no hello yet
+    if (this.#writer) this.#writer.offer = this.#offer();
     const p: PanelLayout =
       this.#open || !this.#writer
         ? layoutPanel(
