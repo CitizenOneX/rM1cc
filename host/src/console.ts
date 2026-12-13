@@ -33,7 +33,7 @@ import type { PermissionRequest } from "./session.ts";
 import { Panel, SOFT_ROWS } from "./panel.ts";
 import type { Choice, Prompt } from "./panel.ts";
 import { Coverage, Measure } from "./glyphs.ts";
-import { history, rememberOwn, sessionFile, sessionStamp, starts, tilde } from "./sessions.ts";
+import { history, kebab, namePrefix, topicWords, nameSession, place, rememberOwn, sessionFile, sessionStamp, sessionTitle, starts, tilde } from "./sessions.ts";
 import { loadImage, pngBitmap } from "./image.ts";
 import { setPictures } from "./layout.ts";
 import { strokesToPng } from "./png.ts";
@@ -260,7 +260,7 @@ let battery = "";
 function startTablet(): void {
   if (tablet) return tablet.connect();
   tablet = new Tablet();
-  view = new View(tablet, () => ({ status: live ? `${modeName()} · ${tabletStatus}` : tabletStatus, rows: transcript.rows(), right: battery }), "a2", SOFT_ROWS);
+  view = new View(tablet, () => ({ status: statusLine(), rows: transcript.rows(), right: [live ? modeName() : "", battery].filter(Boolean).join("  ") }), "a2", SOFT_ROWS);
   panel = new Panel(tablet, {
     onSoftKey: (key) => {
       if (key === "menu") void menu();
@@ -321,6 +321,94 @@ function setBusy(next: boolean): void {
   panel?.setBusy(next);
 }
 
+/** What the open session is called ("" until known), whether it was named here (so Claude's summary must not replace it), and its id. */
+let title = "";
+let named = false;
+let sessionId = "";
+/** Slash commands the session itself understands (skills, /compact and so on). */
+let slashCommands = new Set<string>();
+/** The session is being left for the list, not ended. */
+let toList = false;
+
+/** The status bar's left side: the session's name and what is happening. (The mode is on the right, by the page count.) */
+function statusLine(): string {
+  if (!live) return tabletStatus;
+  const rest = tabletStatus;
+  // The name gives way first: the mode, the page count and the state must stay readable.
+  const room = (cell?.cols ?? 48) - (modeName().length + 2 + (battery ? battery.length + 2 : 0) + 9) - rest.length - 4;
+  const name = title || place(cwd);
+  const shown = [...name].length <= room ? name : room >= 6 ? `${[...name].slice(0, room - 1).join("")}…` : "";
+  return shown ? `${shown} · ${rest}` : rest;
+}
+
+/** Look the session's name up again (Claude names it after the first exchange). */
+async function refreshTitle(): Promise<void> {
+  if (!sessionId || named) return;
+  const now = await sessionTitle(sessionId, cwd);
+  if (now && now !== title) {
+    title = now;
+    view?.invalidate();
+  }
+}
+
+/** Give the session `name` (tidied to lower-case-with-hyphens). */
+async function rename(name: string): Promise<void> {
+  const tidy = kebab(name);
+  if (!tidy) return;
+  if (!sessionId) return note("A new session can be named after its first message.");
+  try {
+    await nameSession(sessionId, tidy, cwd);
+    title = tidy;
+    named = true;
+    note(`Session named ${tidy}`);
+  } catch (e) {
+    note(`Could not name the session: ${e instanceof Error ? e.message : e}`);
+  }
+}
+
+/** Offer a name (machine-repository-topic) or a box to write one in. */
+async function renameFlow(): Promise<void> {
+  if (!panel) return;
+  if (!sessionId) return note("A new session can be named after its first message.");
+  const prefix = namePrefix(cwd);
+  await refreshTitle();
+  // A title already in lower-case-with-hyphens is a name someone gave it;
+  // anything else is Claude's summary, offered as a few words after the prefix.
+  const isName = title !== "" && kebab(title) === title && title.includes("-");
+  const topic = isName ? "" : topicWords(title);
+  const suggestion = topic ? prefix + topic : "";
+  const choice = await panel.choose({
+    title: "Name this session",
+    body: title ? `Now: ${title}` : "",
+    layout: "stack",
+    choices: [
+      ...(suggestion ? [{ id: "use", label: `Use ${suggestion}` }] : []),
+      { id: "write", label: isName && title.startsWith(prefix) ? "Change it" : `Write one: ${prefix}...` },
+      { id: "", label: "", gap: true },
+      { id: "cancel", label: "Cancel" },
+    ],
+  });
+  if (choice === "use") return rename(suggestion);
+  if (choice !== "write") return;
+  const written = await panel.compose("session name", undefined, isName && title.startsWith(prefix) ? title : prefix);
+  if (written && kebab(written) !== kebab(prefix)) await rename(written);
+}
+
+/** Leave this session (it stays as it is, to pick up later) and show the list again. */
+async function backToList(): Promise<void> {
+  if (!live || toList) return;
+  toList = true;
+  if (busy) await interrupt();
+  session.close();
+}
+
+/** A line in the conversation from rm1cc itself, also printed here. */
+function note(text: string): void {
+  say(`[${text}]`);
+  transcript.addNote(text);
+  view?.invalidate();
+}
+
 let menuOpen = false;
 /** The `...` key: the things that are rarely wanted. */
 async function menu(): Promise<void> {
@@ -334,13 +422,23 @@ async function menu(): Promise<void> {
     body: "",
     choices: [
       { id: "refresh", label: "Refresh the screen" },
-      ...(live ? [{ id: "", label: "Permission mode", heading: true }, ...MODES.map((m) => ({ id: `mode:${m}`, label: m === mode ? `${modeName(m)} (in use)` : modeName(m) }))] : []),
+      ...(live
+        ? [
+            { id: "", label: "Session", heading: true },
+            { id: "rename", label: "Name this session" },
+            { id: "list", label: "Back to the session list" },
+            { id: "", label: "Permission mode", heading: true },
+            ...MODES.map((m) => ({ id: `mode:${m}`, label: m === mode ? `${modeName(m)} (in use)` : modeName(m) })),
+          ]
+        : []),
       { id: "", label: "", gap: true },
       { id: "close", label: "Close" },
     ],
   });
   menuOpen = false;
   if (choice === "refresh") view?.redraw();
+  else if (choice === "rename") await renameFlow();
+  else if (choice === "list") await backToList();
   else if (choice?.startsWith("mode:")) setMode(choice.slice(5) as PermissionMode);
 }
 /** Prompts sent whose turns have not ended: one sent mid-turn runs as a turn of its own. */
@@ -474,11 +572,13 @@ async function follow(id: string, dir: string): Promise<boolean> {
   return take;
 }
 
-if (argv.includes("--pick")) {
+/** Show the list until a session is chosen to pick up, taken over, or started. */
+async function chooseSession(): Promise<void> {
   for (;;) {
     const chosen = await pickStart();
     cwd = chosen.cwd;
     resume = chosen.resume;
+    title = chosen.title ?? "";
     if (!resume) break;
     if (chosen.ours) {
       await showHistory(resume, cwd); // show where it left off
@@ -495,7 +595,7 @@ if (argv.includes("--pick")) {
 }
 
 /** Ask, here and on the tablet, which session to pick up or where to start one. */
-async function pickStart(): Promise<{ cwd: string; resume?: string; ours?: boolean }> {
+async function pickStart(): Promise<{ cwd: string; resume?: string; ours?: boolean; title?: string }> {
   tabletStatus = "choose a session";
   // The tablet's list needs its size; do not wait for ever for a tablet that is not there.
   if (tablet && !tabletSeen) await Promise.race([tablet.hello().catch(() => {}), new Promise((r) => setTimeout(r, 20_000))]);
@@ -522,15 +622,17 @@ async function pickStart(): Promise<{ cwd: string; resume?: string; ours?: boole
     if (answer === null) continue; // dismissed on the tablet: ask again
     const text = "tap" in answer ? answer.tap : answer.line.trim();
     const entry = /^\d+$/.test(text) ? list[Number(text) - 1] : undefined;
-    if (entry) return { cwd: entry.cwd, resume: entry.resume, ours: entry.ours };
+    if (entry) return { cwd: entry.cwd, resume: entry.resume, ours: entry.ours, ...(entry.resume ? { title: entry.label } : {}) };
     const folder = resolve(text.replace(/^~(?=$|\/)/, process.env.HOME ?? "~"));
     if (text !== "" && existsSync(folder)) return { cwd: folder };
     say(`[not a number on the list or a folder that exists: ${text}]`);
   }
 }
-const session = new Session({
+let session!: Session;
+let first = true;
+const newSession = (): Session => new Session({
   cwd,
-  continueLast: argv.includes("--continue"),
+  continueLast: first && argv.includes("--continue"),
   permissionMode: START_MODE,
   resume,
   events: {
@@ -538,6 +640,9 @@ const session = new Session({
       mode = i.permissionMode as PermissionMode;
       view?.invalidate();
       rememberOwn(i.sessionId);
+      sessionId = i.sessionId;
+      slashCommands = new Set(i.slashCommands);
+      void refreshTitle();
       say(`[ready] model=${i.model} credential=${i.credential} mode=${i.permissionMode} cwd=${i.cwd}`);
     },
     onText: (delta) => {
@@ -559,6 +664,7 @@ const session = new Session({
       const how = i.ok ? "ready" : interrupting ? "interrupted" : `stopped: ${i.detail}`;
       interrupting = false;
       setStatus(busy ? "working…" : how);
+      void refreshTitle();
       if (view) {
         // Let the last update land before reading the numbers.
         const v = view;
@@ -595,7 +701,13 @@ function handleLine(text: string, images: Buffer[] = []): void {
   if (text.startsWith("/mode ")) {
     return setMode(text.slice(6).trim() as PermissionMode);
   }
-  if (text.startsWith("/")) return say(`[unknown command ${text.split(" ")[0]}; commands: /mode /stop /tablet /quit]`);
+  if (text === "/sessions" || text === "/list") return void backToList();
+  if (text === "/rename") return void renameFlow();
+  if (text.startsWith("/rename ")) return void rename(text.slice(8));
+  // Anything else with a slash goes to the session if it knows the command (a skill, /compact, ...).
+  if (text.startsWith("/") && !slashCommands.has(text.slice(1).split(/\s/)[0]!)) {
+    return note(`Unknown command ${text.split(/\s/)[0]}. rm1cc's own: /rename /sessions /mode /stop /quit`);
+  }
   outstanding++;
   setBusy(true);
   addUser(text, images);
@@ -603,16 +715,43 @@ function handleLine(text: string, images: Buffer[] = []): void {
   view?.showLatest();
   session.send(text, images);
 }
-live = true;
-{
-  const p = panel as Panel | null;
-  p?.setLive(true);
-  // A new conversation starts with something to say: open the writing panel.
-  if (!resume && !p?.writing) p?.toggleWriter();
-}
-say(`rm1cc console. cwd=${cwd}. Type a prompt; /quit or Ctrl+C to exit.`);
+let picking = argv.includes("--pick");
 try {
-  await session.run();
+  for (;;) {
+    if (picking) {
+      await chooseSession();
+      tabletStatus = "ready";
+      (view as View | null)?.showLatest();
+    }
+    // A session being picked up has its id already; a new one gets it with its first reply.
+    sessionId = resume ?? "";
+    named = false;
+    session = newSession();
+    first = false;
+    live = true;
+    const p = panel as Panel | null;
+    p?.setLive(true);
+    // A new conversation starts with something to say: open the writing panel.
+    if (!resume && !p?.writing) p?.toggleWriter();
+    say(`rm1cc console. cwd=${cwd}. Type a prompt; /sessions for the list, /quit or Ctrl+C to exit.`);
+    await session.run();
+    if (!toList) break;
+    // Back to the list: the session stays stored, to pick up again from there.
+    toList = false;
+    picking = true;
+    live = false;
+    p?.dismiss();
+    p?.setLive(false);
+    outstanding = 0;
+    setBusy(false);
+    interrupting = false;
+    sessionId = "";
+    title = "";
+    named = false;
+    resume = undefined;
+    transcript.clear();
+    (view as View | null)?.invalidate();
+  }
 } catch (e) {
   if (e instanceof ApiKeyCredentialError) {
     say(`\nRefusing to run: ${e.message}`);
