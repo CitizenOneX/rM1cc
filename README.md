@@ -13,12 +13,16 @@ write and draw on it.
 ./rm1cc [--continue] <folder>  # start in that folder
 ```
 
-With no folder, a start list appears on the tablet and in the terminal:
-the five most recent Claude Code sessions on this Mac to pick up (`>`), and
-folders to start a new session in (`+`). Tap one, or type its number, or
-type any folder. A picked-up session shows where it left off. The folders
-offered are those of recent sessions; list more, one per line, in
-`~/.config/rm1cc/folders`. Avoid picking up a session that is still open
+With no folder, a start list appears on the tablet and in the terminal.
+The tablet shows recent Claude Code sessions on this Mac to resume, a page
+at a time, newest first: **Left** and **Right** (or `<` and `>`) turn the
+page. **New session** shows the folders to start one in, paged the same
+way. Tap an entry; or in the terminal type its number, or any folder. A
+resumed session shows where it left off. The folders offered are, in
+order: those listed one per line in `~/.config/rm1cc/folders`; those with a
+Remote Control server (`claude rc`) running in them; those of recent
+sessions. Claude Code's own agent worktrees (`.claude/worktrees`) are left
+out of both lists. Avoid picking up a session that is still open
 in another window: both would write to the same conversation.
 
 `folder` is a folder on this Mac: Claude runs here, and the tablet is its

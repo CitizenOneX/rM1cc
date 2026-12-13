@@ -21,8 +21,17 @@ export type Prompt = {
   choices: Choice[];
   /** "row": side by side, tall (permission answers). "stack": one per line (question options). */
   layout: "row" | "stack";
+  /** Keys for the bottom row while the prompt is open (a list's "next page", say). */
+  foot?: Choice[];
+  /** A whole-screen list: from the top of the page down, with no rule or title above it (stack layout). */
+  fill?: boolean;
 };
 export type PanelLayout = { top_row: number; blocks: Block[]; keys: SoftKey[]; ink?: InkArea; card?: boolean };
+
+/** How many two-line entries a stacked list can show at once on a grid of `rows`. */
+export function listRoom(rows: number): number {
+  return Math.max(1, Math.floor((rows - SOFT_ROWS) / STACK_KEY_H));
+}
 
 /** Grid rows taken by the bottom key row. */
 export const SOFT_ROWS = 2;
@@ -253,6 +262,12 @@ export function layoutPanel(
   if (!prompt) return { top_row: softRow, blocks: [], keys };
 
   const { spec, seq } = prompt;
+  if (spec.foot) {
+    const n = spec.foot.length;
+    const w = Math.floor(cols / n);
+    keys.length = 0;
+    spec.foot.forEach((c, i) => keys.push({ id: `p${seq}:${c.id}`, label: c.label, col: i * w, row: softRow, w: i === n - 1 ? cols - i * w : w, h: SOFT_ROWS }));
+  }
   const n = spec.choices.length;
   // A heading has a blank row above it, so what follows reads as a separate block.
   const stackH = (c: Choice) => (c.gap ? 1 : c.heading ? 2 : STACK_KEY_H);
@@ -265,15 +280,17 @@ export function layoutPanel(
     const last = [...body[maxBody - 1]!];
     body[maxBody - 1] = `${last.slice(0, cols - 1).join("")}…`;
   }
-  const top = softRow - keyRows - body.length - 2;
+  const top = spec.fill ? 0 : softRow - keyRows - body.length - 2;
   // A list of two-line entries is set in the prose font, so its headings are too.
   const prose = spec.choices.some((c) => c.sub !== undefined) ? { p: true } : {};
   const lines: Line[] = [[{ s: spec.title, b: true, ...prose }], ...body.map((s) => [{ s }])];
-  const blocks: Block[] = [
-    { k: "rule", row: top },
-    { k: "text", col: 0, row: top + 1, lines },
-  ];
-  const keysTop = softRow - keyRows;
+  const blocks: Block[] = spec.fill
+    ? []
+    : [
+        { k: "rule", row: top },
+        { k: "text", col: 0, row: top + 1, lines },
+      ];
+  const keysTop = spec.fill ? 0 : softRow - keyRows;
   spec.choices.forEach((c, i) => {
     // Ids carry the prompt's sequence number so a late tap on an old
     // prompt cannot answer a new one.
