@@ -192,7 +192,7 @@ export function layoutWriter(cols: number, rows: number, w: WriterState): PanelL
       : w.mode === "abc"
         ? [["close", "Close", 6], kbd(5), sym(6), draw(4), ["help", "Help", 5], ["fix", "Fix", 5], back(4), ["space", "Space", 6], ["send", "Send", 0]]
         : w.mode === "keys"
-          ? [["close", "Close", 7], sym(7), draw(4), abc(5), [",", ",", 3], ["space", "Space", 11], [".", ".", 3], ["send", "Send", 0]]
+          ? [["close", "Close", 7], sym(7), draw(4), abc(5), ["space", "Space", 16], ["send", "Send", 0]]
           : [["close", "Close", 7], kbd(5), draw(4), abc(5), back(5), ["space", "Space", 9], ["send", "Send", 0]];
   let col = 0;
   const keys: SoftKey[] = names.map(([id, label, kw, icon], i) => {
@@ -218,7 +218,11 @@ export function layoutWriter(cols: number, rows: number, w: WriterState): PanelL
       const row = boxTop + r * 2;
       line.forEach((ch, c) => keys.push({ id: `q:${ch}`, label: ch.toUpperCase(), col: start + c * KEY_W, row, w: KEY_W, h: 2 }));
       if (r === 0) keys.push({ id: "w:back", label: "Bksp", icon: "backspace", col: start + line.length * KEY_W, row, w: SIDE, h: 2 });
-      if (r === 2) keys.push({ id: "w:shift", label: "Shift", icon: "shift", col: left, row, w: SIDE, h: 2 });
+      if (r === 2) {
+        keys.push({ id: "w:shift", label: "Shift", icon: "shift", col: left, row, w: SIDE, h: 2 });
+        // After M, as on a real keyboard: the slash is at hand for commands.
+        [...",./"].forEach((ch, c) => keys.push({ id: `s:${ch}`, label: ch, col: start + (line.length + c) * KEY_W, row, w: KEY_W, h: 2 }));
+      }
     });
     return { top_row: top, blocks, keys, headerRow, inputRow };
   }
