@@ -40,6 +40,15 @@ export class View {
   #sentAt = 0;
   #reserved = 0;
   #covered = 0;
+  /**
+   * While a panel hides the bottom of the page, the rows left in view show
+   * the end of the page, not its top: `#skip` rows are left out above.
+   * It is set when the panel appears or changes size (`#window` says for
+   * which page and size), and after that moves only in half-window jumps,
+   * so text arriving meanwhile does not scroll line by line.
+   */
+  #skip = 0;
+  #window = "";
 
   /**
    * `reserved` rows at the bottom of the grid are left for the soft-key
@@ -121,7 +130,26 @@ export class View {
     const pages = paginate(rows, this.#gridRows);
     const page = Math.min(this.#page, pages.length - 1);
     this.#page = page;
-    const want = pages[page]!;
+    const full = pages[page]!;
+    const visible = Math.max(0, this.#gridRows - this.#covered);
+    let want = full;
+    if (this.#covered > 0) {
+      let end = full.length;
+      while (end > 0 && "line" in full[end - 1]! && (full[end - 1] as { line: unknown[] }).line.length === 0) end--;
+      const key = `${page}:${this.#covered}`;
+      if (key !== this.#window) {
+        this.#window = key;
+        this.#skip = Math.max(0, end - visible);
+      } else {
+        const step = Math.max(1, visible >> 1);
+        while (end - this.#skip > visible) this.#skip += step;
+        this.#skip = Math.min(this.#skip, Math.max(0, end - 1));
+      }
+      want = full.slice(this.#skip, this.#skip + visible);
+    } else {
+      this.#window = "";
+      this.#skip = 0;
+    }
     // The arrow says there is more to read after this page.
     const right = `${extra ? `${extra}  ` : ""}${page + 1}/${pages.length}${page < pages.length - 1 ? " ▶" : ""}`;
     const statusKey = `${status}\n${right}`;
@@ -145,7 +173,6 @@ export class View {
 
     const patch: PatchRow[] = [];
     const have = this.#shown.rows;
-    const visible = this.#gridRows - this.#covered;
     for (let i = 0; i < Math.min(visible, Math.max(want.length, have.length)); i++) {
       const a = want[i];
       const b = have[i];

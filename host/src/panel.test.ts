@@ -85,27 +85,56 @@ test("taps answer the open prompt; stale taps and dismissals do not", async () =
   assert.equal(await second, null);
 });
 
-test("the view leaves rows under a prompt alone and redraws them afterwards", () => {
+test("under a panel the view shows the end of the page, and the whole page again afterwards", () => {
   const t = fake();
+  const text = (r: { line?: { s: string }[] }) => r.line?.map((x) => x.s).join("") ?? "";
   let rows: Row[] = Array.from({ length: 10 }, (_, i) => ({ line: [{ s: `row ${i}` }] }));
   const view = new View(t, () => ({ status: "s", rows }), "a2", SOFT_ROWS);
-  t.hello(48, 12); // 10 transcript rows
+  t.hello(48, 14); // 12 transcript rows, 10 of them used
   assert.equal(t.sent.at(-1)!.t, "page");
   t.ackLast();
 
-  view.setCovered(4); // rows 6..9 hidden
-  rows = rows.map((r, i) => (i === 2 || i === 8 ? { line: [{ s: `new ${i}` }] } : r));
-  view.invalidate();
+  view.setCovered(6); // six rows left in view: they show rows 4..9, the newest
   const during = t.sent.at(-1)!;
   assert.ok(during.t === "patch");
-  assert.deepEqual(during.rows.map((r) => r.row), [2]);
+  assert.deepEqual(during.rows.map((r) => [r.row, text(r)]), [0, 1, 2, 3, 4, 5].map((i) => [i, `row ${i + 4}`]));
   t.ackLast();
 
+  // One more row arrives: the window moves by half its height, not by a line.
+  rows = [...rows, { line: [{ s: "row 10" }] }];
+  view.invalidate();
+  const grown = t.sent.at(-1)!;
+  assert.ok(grown.t === "patch");
+  assert.deepEqual(grown.rows.map((r) => [r.row, text(r)]), [[0, "row 7"], [1, "row 8"], [2, "row 9"], [3, "row 10"], [4, ""], [5, ""]]);
+  t.ackLast();
+
+  // A page that fits above the panel does not move at all.
+  view.setCovered(1);
+  t.ackLast();
   view.setCovered(0);
   const after = t.sent.at(-1)!;
   assert.ok(after.t === "patch");
-  assert.deepEqual(after.rows.map((r) => r.row), [6, 7, 8, 9]);
-  assert.deepEqual(after.rows[2]!.line, [{ s: "new 8" }]);
+  assert.deepEqual(after.rows.map((r) => [r.row, text(r)]).slice(0, 2), [[0, "row 0"], [1, "row 1"]]);
+  assert.equal(after.rows.length, 11);
+});
+
+test("choices in the bottom key row hide nothing and wait for a tap", async () => {
+  const t = fake();
+  const covered: number[] = [];
+  const p = new Panel(t, { onSoftKey: () => {}, onCovered: (n) => covered.push(n), onSubmit: () => {} });
+  t.hello();
+  const chosen = p.chooseSoft([{ id: "b", label: "Back to list" }, { id: "t", label: "Take over" }]);
+  const shown = t.sent.at(-1) as Extract<HostMsg, { t: "panel" }>;
+  assert.deepEqual(shown.keys.map((k) => [k.label, k.col, k.w, k.row]), [["Back to list", 0, 24, 27], ["Take over", 24, 24, 27]]);
+  assert.equal(shown.top_row, 27);
+  t.emit("message", { t: "tap", key: shown.keys[1]!.id });
+  assert.equal(await chosen, "t");
+  assert.deepEqual((t.sent.at(-1) as typeof shown).keys, []);
+  assert.deepEqual(covered, [0, 0, 0]);
+  const gone = new AbortController();
+  const withdrawn = p.chooseSoft([{ id: "x", label: "X" }], gone.signal);
+  gone.abort();
+  assert.equal(await withdrawn, null);
 });
 
 test("strokes become text: shift, caps lock, backspace, tap for a full stop", () => {
