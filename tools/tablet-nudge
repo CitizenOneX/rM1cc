@@ -6,15 +6,27 @@
 # /home/root/rm1cc/mac.conf sets:
 #   MAC_USER   the account on the Mac
 #   MAC_ADDRS  addresses to try in order; "ts:NAME" goes through Tailscale
+#
+# Exit status: 0 the Mac answered; 1 it could not be reached; 3 Tailscale on
+# the tablet is not up yet (just after power-on it starts once Wi-Fi is up),
+# so it is worth asking again shortly.
 DIR=/home/root/rm1cc
 . "$DIR/mac.conf" || exit 2
 KEY=/home/root/.ssh/id_rm1cc
+TS="$DIR/tailscale/tailscale --socket=$DIR/tailscale/tailscaled.sock"
+notready=
 for addr in $MAC_ADDRS; do
     case "$addr" in
     ts:*)
         [ -x "$DIR/tailscale/tailscale" ] || continue
         name="${addr#ts:}"
-        out=$(timeout 15 dbclient -T -y -i "$KEY" -J "$DIR/tailscale/tailscale --socket=$DIR/tailscale/tailscaled.sock nc $name 22" "$MAC_USER@$name" 2>&1) ;;
+        # `status` fails until tailscaled is running and connected.
+        if ! timeout 5 $TS status >/dev/null 2>&1; then
+            notready=1
+            echo "$addr: Tailscale is not up yet" >&2
+            continue
+        fi
+        out=$(timeout 15 dbclient -T -y -i "$KEY" -J "$TS nc $name 22" "$MAC_USER@$name" 2>&1) ;;
     *)
         # Quick check first: dbclient has no connect timeout of its own.
         # (BusyBox nc: no -z or -w, so read the server's greeting instead.)
@@ -27,4 +39,5 @@ for addr in $MAC_ADDRS; do
     echo "$addr: $out" >&2
 done
 echo "could not reach the Mac" >&2
+[ -n "$notready" ] && exit 3
 exit 1
