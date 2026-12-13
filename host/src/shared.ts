@@ -22,7 +22,7 @@ const RUNNING = join(homedir(), ".claude", "sessions");
  * The Claude Code login's access token, read from the Keychain where Claude
  * Code keeps it. Held in memory for the request only: never logged or stored.
  */
-function accessToken(): string {
+export function accessToken(): string {
   const raw = execFileSync("security", ["find-generic-password", "-s", "Claude Code-credentials", "-w"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
   const token = (JSON.parse(raw) as { claudeAiOauth?: { accessToken?: string } }).claudeAiOauth?.accessToken;
   if (!token) throw new Error("no Claude Code login in the Keychain");

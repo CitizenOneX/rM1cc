@@ -104,6 +104,25 @@ sessions. Claude Code's own agent worktrees (`.claude/worktrees`) are left
 out of both lists. Avoid picking up a session that is still open
 in another window: both would write to the same conversation.
 
+**Remote Control for sessions run here.** When Claude Code's own setting
+for it is on (`/config`, "Enable Remote Control for all sessions"), every
+session the tablet starts or picks up on the Mac is connected to Remote
+Control as well. It then appears on claude.ai and the phone, which can
+follow it, write to it, answer its permission requests (the first answer
+counts) and stop a turn. What you write there counts as yours, the same as
+what you write on the tablet; a message relayed by another Claude session
+is marked as relayed. The terminal prints the session's claude.ai address.
+If Remote Control cannot be reached, the session runs without it.
+
+**Joining a session someone else runs is different.** In a shared or cloud
+session (below), the host is one more client and Claude is told the
+tablet's prompts come from "another Claude session". It still acts on
+them, but may say so, and will not take a "yes" written on the tablet as
+your approval for something it asked about in conversation: give that from
+claude.ai, the phone or the terminal. Permission prompts with Allow and
+Deny keys are not affected. Why:
+[docs/internals.md](docs/internals.md#shared-sessions).
+
 **Cloud sessions.** "Cloud", first on the new-session page, starts a
 session that runs at Anthropic (Claude Code on the web) instead of on the
 Mac. It cannot see the Mac's files or tools, which suits questions and

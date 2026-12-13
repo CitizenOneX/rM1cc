@@ -30,6 +30,7 @@ import { homedir } from "node:os";
 import type { PermissionMode, PermissionResult } from "@anthropic-ai/claude-agent-sdk";
 import { ApiKeyCredentialError, Session, SURFACE_NOTE } from "./session.ts";
 import { createCloud, retitle } from "./shared.ts";
+import { rememberRemoteId, remoteControlWanted, remoteIdOf } from "./worker.ts";
 import type { PermissionRequest } from "./session.ts";
 import { Panel, SOFT_ROWS, listRoom } from "./panel.ts";
 import type { Choice, Prompt } from "./panel.ts";
@@ -369,6 +370,8 @@ async function refreshTitle(): Promise<void> {
   if (now && now !== title) {
     title = now;
     view?.invalidate();
+    // Remote Control shows the same name.
+    if (remoteId) void retitle(remoteId, now).catch(() => {});
   }
 }
 
@@ -379,7 +382,10 @@ async function rename(name: string): Promise<void> {
   if (!sessionId) return note("A new session can be named after its first message.");
   try {
     if (inCloud()) await retitle(sharedId!, tidy);
-    else await nameSession(sessionId, tidy, cwd);
+    else {
+      await nameSession(sessionId, tidy, cwd);
+      if (remoteId) await retitle(remoteId, tidy).catch(() => {});
+    }
     title = tidy;
     named = true;
     note(`Session named ${tidy}`);
@@ -779,6 +785,8 @@ async function pickStart(): Promise<{ cwd: string; resume?: string; ours?: boole
 let session!: Session;
 /** Set when the session is one joined through Remote Control: its id on claude.ai. */
 let sharedId: string | undefined = joinId;
+/** Set when a session run here is connected to Remote Control as its worker: its id there. */
+let remoteId: string | undefined;
 let first = true;
 const newSession = (): Session => new Session({
   cwd,
@@ -786,6 +794,8 @@ const newSession = (): Session => new Session({
   permissionMode: START_MODE,
   resume,
   ...(sharedId ? { shared: sharedId } : {}),
+  // Claude Code's own setting decides whether sessions run here get Remote Control.
+  ...(!sharedId && remoteControlWanted() ? { remote: { title: title || `${namePrefix(cwd)}session`, ...(resume && remoteIdOf(resume) ? { id: remoteIdOf(resume)! } : {}) } } : {}),
   events: {
     onUser: (text, images) => {
       // Another client's prompt: its turn is running now.
@@ -808,7 +818,25 @@ const newSession = (): Session => new Session({
       say(`[shared session: ${state === "lost" ? "link lost, joining again" : "could not rejoin"}${why ? ` (${why})` : ""}]`);
       if (state === "gone") note("The shared session could not be reached. Go back to the list to open it again.");
     },
+    onRemote: (state, detail) => {
+      if (state === "on") {
+        remoteId = detail;
+        say(`[remote control: https://claude.ai/code/${detail.replace(/^cse_/, "session_")}]`);
+      } else if (state === "off") {
+        remoteId = undefined;
+        say(`[remote control off: ${detail}]`);
+      } else say(`[remote control: ${state === "lost" ? "link lost, connecting again" : "back"}${detail ? ` (${detail})` : ""}]`);
+    },
+    onRename: (t) => {
+      const tidy = kebab(t);
+      if (!tidy) return;
+      title = tidy;
+      named = true;
+      if (sessionId) void nameSession(sessionId, tidy, cwd).catch(() => {});
+      view?.invalidate();
+    },
     onReady: (i) => {
+      if (i.remoteId) rememberRemoteId(i.sessionId, i.remoteId);
       mode = i.permissionMode as PermissionMode;
       view?.invalidate();
       // A shared session is not ours: its own process runs it.
@@ -934,6 +962,7 @@ try {
     title = "";
     named = false;
     resume = undefined;
+    remoteId = undefined;
     sharedId = undefined;
     transcript.clear();
     (view as View | null)?.invalidate();
