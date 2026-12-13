@@ -139,6 +139,15 @@ pub trait Surface {
     fn set(&mut self, x: i32, y: i32, colour: u16);
 }
 
+/// A surface that ignores drawing: for working out what area a drawing
+/// operation would touch.
+pub struct NullSurface;
+
+impl Surface for NullSurface {
+    fn fill(&mut self, _rect: Rect, _colour: u16) {}
+    fn set(&mut self, _x: i32, _y: i32, _colour: u16) {}
+}
+
 /// An in-memory surface the size of the screen, for tests and simulation.
 pub struct MemSurface {
     pub pixels: Vec<u16>,
@@ -257,13 +266,34 @@ impl Framebuffer {
 
     /// Block until the refresh identified by `marker` has finished.
     pub fn wait(&self, marker: u32) -> io::Result<()> {
-        let mut data = MarkerData { update_marker: marker, collision_test: 0 };
-        let r = unsafe { libc::ioctl(self.file.as_raw_fd(), WAIT_FOR_UPDATE_COMPLETE as _, &mut data) };
-        if r < 0 {
-            Err(io::Error::last_os_error())
-        } else {
-            Ok(())
-        }
+        wait_on(&self.file, marker)
+    }
+
+    /// A handle another thread can use to wait for refreshes, so the thread
+    /// that draws never has to block.
+    pub fn waiter(&self) -> io::Result<Waiter> {
+        Ok(Waiter { file: self.file.try_clone()? })
+    }
+}
+
+fn wait_on(file: &File, marker: u32) -> io::Result<()> {
+    let mut data = MarkerData { update_marker: marker, collision_test: 0 };
+    let r = unsafe { libc::ioctl(file.as_raw_fd(), WAIT_FOR_UPDATE_COMPLETE as _, &mut data) };
+    if r < 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+pub struct Waiter {
+    file: File,
+}
+
+impl Waiter {
+    /// Block until the refresh identified by `marker` has finished.
+    pub fn wait(&self, marker: u32) -> io::Result<()> {
+        wait_on(&self.file, marker)
     }
 }
 

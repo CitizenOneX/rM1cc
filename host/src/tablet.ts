@@ -7,6 +7,9 @@ import { EventEmitter } from "node:events";
 import { FrameDecoder, PROTO_VERSION, encodeFrame } from "./proto.ts";
 import type { HostMsg, TabletMsg } from "./proto.ts";
 
+/** RM1CC_TRACE=1 prints every message in both directions. */
+const trace = process.env.RM1CC_TRACE === "1";
+
 export type TabletHello = Extract<TabletMsg, { t: "hello" }>;
 
 type Events = {
@@ -28,7 +31,10 @@ export class Tablet extends EventEmitter<Events> {
     const decoder = new FrameDecoder();
     this.#child.stdout!.on("data", (chunk: Buffer) => {
       try {
-        for (const msg of decoder.push(chunk)) this.emit("message", msg);
+        for (const msg of decoder.push(chunk)) {
+          if (trace) console.error(`[tablet >] ${JSON.stringify(msg).slice(0, 200)}`);
+          this.emit("message", msg);
+        }
       } catch (e) {
         this.#child.kill();
         this.emit("close", String(e));
@@ -49,6 +55,7 @@ export class Tablet extends EventEmitter<Events> {
   }
 
   send(msg: HostMsg): void {
+    if (trace) console.error(`[tablet <] ${JSON.stringify(msg).slice(0, 200)}`);
     if (this.#child.stdin!.writable) this.#child.stdin!.write(encodeFrame(msg));
   }
 

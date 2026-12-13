@@ -4,9 +4,11 @@
 //! Hold Left+Right together for 2 seconds to exit.
 
 use rm1cc::device::{pen_to_screen, touch_to_screen, KEYS_PATH, PEN_PATH, TOUCH_PATH};
-use rm1cc::fb::{Framebuffer, Rect, Surface, UpdateMode, Waveform, WHITE};
+use rm1cc::fb::{Framebuffer, Rect, Surface, UpdateMode, Waiter, Waveform, WHITE};
+use rm1cc::graffiti::{Glyph, Recogniser, Zone};
+use rm1cc::ink;
 use rm1cc::page::{self, Grid};
-use rm1cc::proto::{self, Block, HostMsg, PageWaveform, SoftKey, TabletMsg};
+use rm1cc::proto::{self, Block, HostMsg, InkArea, InkMode, InkOp, PageWaveform, PatchRow, SoftKey, TabletMsg};
 use rm1cc::text::{TextRenderer, DEFAULT_CELL_W};
 use std::fs::File;
 use std::io::{self, Read};
@@ -18,9 +20,13 @@ enum Event {
     Host(HostMsg),
     HostGone(String),
     Key(&'static str),
-    /// Finger or pen touched the screen at this point.
-    PointerDown(i32, i32),
-    PointerUp,
+    /// A finger touched the screen at this point, and lifted.
+    TouchDown(i32, i32),
+    TouchUp,
+    /// The pen tip went down, moved while down, and lifted.
+    PenDown(i32, i32),
+    PenMove(i32, i32),
+    PenUp,
     ExitChord,
 }
 
@@ -30,7 +36,32 @@ struct Panel {
     top_row: i32,
     blocks: Vec<Block>,
     keys: Vec<SoftKey>,
+    ink: Option<InkArea>,
+    card: bool,
+    /// Text rows replaced since the panel was sent (`panel_rows`).
+    rows: Vec<PatchRow>,
 }
+
+/// A page or patch whose refreshes are still running; the waiter thread
+/// acknowledges it when they finish.
+struct Pending {
+    id: u32,
+    draw_ms: u32,
+    since: Instant,
+    markers: Vec<u32>,
+}
+
+fn waiter_thread(waiter: Waiter, rx: mpsc::Receiver<Pending>) {
+    for p in rx {
+        for m in p.markers {
+            let _ = waiter.wait(m);
+        }
+        send(&TabletMsg::Ack { id: p.id, draw_ms: p.draw_ms, refresh_ms: p.since.elapsed().as_millis() as u32 });
+    }
+}
+
+/// Ink updates are sent to the panel at most this often while the pen moves.
+const INK_FLUSH: Duration = Duration::from_millis(16);
 
 /// A press held longer than this is dropped without a tap: the way out of
 /// a key touched by mistake.
@@ -120,8 +151,8 @@ fn key_reader(tx: mpsc::Sender<Event>) {
     }
 }
 
-/// Reports where the finger (first touch only) or the pen tip goes down, and
-/// when it lifts. Movement in between is not reported.
+/// Reports where the finger (first touch only) goes down and when it lifts,
+/// and the pen tip going down, every position while it is down, and lifting.
 fn pointer_reader(tx: mpsc::Sender<Event>) {
     const EV_SYN: u16 = 0;
     const EV_KEY: u16 = 1;
@@ -132,10 +163,29 @@ fn pointer_reader(tx: mpsc::Sender<Event>) {
         send(&TabletMsg::Log { msg: "cannot open the pen or touch device; soft keys will not respond".into() });
         return;
     };
+    // The kernel only reports an axis when its value changes, so a touch
+    // that repeats a coordinate from before we started would arrive
+    // without it. Start from the values the kernel already holds.
+    let current = |f: &File, axis: u32| -> i32 {
+        // EVIOCGABS(axis): read a 24-byte input_absinfo; the value comes first.
+        let mut info = [0i32; 6];
+        let request = (2u32 << 30) | (24 << 16) | ((b'E' as u32) << 8) | (0x40 + axis);
+        unsafe { libc::ioctl(f.as_raw_fd(), request as _, info.as_mut_ptr()) };
+        info[0]
+    };
     // Pen: raw position, tip down, down already reported.
-    let (mut pen_x, mut pen_y, mut pen_tip, mut pen_sent) = (0, 0, false, false);
+    let (mut pen_x, mut pen_y, mut pen_tip, mut pen_sent) = (current(&pen, 0), current(&pen, 1), false, false);
     // Touch: current slot, slot 0 position, slot 0 in contact, down reported.
-    let (mut slot, mut t_x, mut t_y, mut t_on, mut t_sent) = (0, 0, 0, false, false);
+    // Multi-touch positions are kept per slot and need their own query.
+    let slot0 = |f: &File, axis: u32| -> i32 {
+        // EVIOCGMTSLOTS: the axis code, then one value per slot.
+        let mut buf = [0i32; 33];
+        buf[0] = axis as i32;
+        let request = (2u32 << 30) | ((33 * 4) << 16) | ((b'E' as u32) << 8) | 0x0a;
+        unsafe { libc::ioctl(f.as_raw_fd(), request as _, buf.as_mut_ptr()) };
+        buf[1]
+    };
+    let (mut slot, mut t_x, mut t_y, mut t_on, mut t_sent) = (current(&touch, 47), slot0(&touch, 53), slot0(&touch, 54), false, false);
     let mut buf = [0u8; 16 * 64];
     loop {
         let mut pfds = [
@@ -160,12 +210,13 @@ fn pointer_reader(tx: mpsc::Sender<Event>) {
                         (EV_ABS, 0) => { pen_x = value; None }
                         (EV_ABS, 1) => { pen_y = value; None }
                         (EV_KEY, c) if c == BTN_TOUCH as i32 => { pen_tip = value == 1; None }
-                        (EV_SYN, 0) if pen_tip && !pen_sent => {
-                            pen_sent = true;
+                        (EV_SYN, 0) if pen_tip => {
                             let (x, y) = pen_to_screen(pen_x, pen_y);
-                            Some(Event::PointerDown(x, y))
+                            let first = !pen_sent;
+                            pen_sent = true;
+                            Some(if first { Event::PenDown(x, y) } else { Event::PenMove(x, y) })
                         }
-                        (EV_SYN, 0) if !pen_tip && pen_sent => { pen_sent = false; Some(Event::PointerUp) }
+                        (EV_SYN, 0) if !pen_tip && pen_sent => { pen_sent = false; Some(Event::PenUp) }
                         _ => None,
                     }
                 } else {
@@ -177,9 +228,9 @@ fn pointer_reader(tx: mpsc::Sender<Event>) {
                         (EV_SYN, 0) if t_on && !t_sent => {
                             t_sent = true;
                             let (x, y) = touch_to_screen(t_x, t_y);
-                            Some(Event::PointerDown(x, y))
+                            Some(Event::TouchDown(x, y))
                         }
-                        (EV_SYN, 0) if !t_on && t_sent => { t_sent = false; Some(Event::PointerUp) }
+                        (EV_SYN, 0) if !t_on && t_sent => { t_sent = false; Some(Event::TouchUp) }
                         _ => None,
                     }
                 };
@@ -197,6 +248,44 @@ fn pointer_reader(tx: mpsc::Sender<Event>) {
 fn show_key(fb: &mut Framebuffer, text: &mut TextRenderer, key: &SoftKey, pressed: bool) {
     page::draw_key(fb, text, key, pressed);
     let _ = fb.update(page::key_rect(&Grid::for_renderer(text), key), Waveform::A2, UpdateMode::Partial);
+}
+
+/// Draw the panel: text, replaced rows, keys, the writing frame and any
+/// drawing. The caller clears the area first.
+fn paint_panel(fb: &mut Framebuffer, text: &mut TextRenderer, p: &Panel, drawing: &[Vec<(i32, i32)>], recogniser: &Recogniser) {
+    if p.card {
+        let g = Grid::for_renderer(text);
+        let area = Rect::new(g.margin_x, g.content_top, g.cols * g.cell_w, p.top_row * g.cell_h);
+        fb.fill(Rect::new(0, g.status_h, rm1cc::device::SCREEN_W, g.content_top - g.status_h + area.h), WHITE);
+        rm1cc::card::draw_card(fb, text, recogniser, area);
+    }
+    page::draw_panel(fb, text, &p.blocks, &p.keys);
+    page::draw_patch(fb, text, &p.rows, false);
+    if let Some(area) = &p.ink {
+        let g = Grid::for_renderer(text);
+        ink::draw_frame(fb, &g, area);
+        if area.mode == InkMode::Draw {
+            let clip = ink::ink_inner(&g, area);
+            for stroke in drawing {
+                ink::draw_stroke(fb, stroke, clip);
+            }
+        }
+    }
+}
+
+/// Clear and repaint the writing area (after erasing or undoing ink).
+fn repaint_ink(fb: &mut Framebuffer, text: &TextRenderer, area: &InkArea, drawing: &[Vec<(i32, i32)>], only: Option<Rect>) {
+    let g = Grid::for_renderer(text);
+    let clip = ink::ink_inner(&g, area);
+    let rect = only.unwrap_or(clip);
+    fb.fill(rect, WHITE);
+    ink::draw_frame(fb, &g, area);
+    if area.mode == InkMode::Draw {
+        for stroke in drawing {
+            ink::draw_stroke(fb, stroke, clip);
+        }
+    }
+    let _ = fb.update(rect, Waveform::A2, UpdateMode::Partial);
 }
 
 fn refresh(fb: &mut Framebuffer, rect: Rect, wf: Waveform, mode: UpdateMode) -> u32 {
@@ -245,10 +334,22 @@ fn run(cell_w: i32) -> io::Result<&'static str> {
     std::thread::spawn(move || host_reader(tx));
     std::thread::spawn(move || key_reader(tx2));
     std::thread::spawn(move || pointer_reader(tx3));
+    let (pending_tx, pending_rx) = mpsc::channel::<Pending>();
+    let waiter = fb.waiter()?;
+    std::thread::spawn(move || waiter_thread(waiter, pending_rx));
 
+    let recogniser = Recogniser::builtin();
     let mut panel: Option<Panel> = None;
     // Index of the key being pressed, and when the press began.
     let mut pressed: Option<(usize, Instant)> = None;
+    // The stroke being drawn, the area not yet sent to the panel, and when
+    // the last piece was sent.
+    let mut stroke: Option<Vec<(i32, i32)>> = None;
+    let mut ink_dirty: Option<Rect> = None;
+    let mut ink_flushed = Instant::now();
+    // The drawing (draw mode), in screen pixels. Kept until cleared, even
+    // while the panel shows something else.
+    let mut drawing: Vec<Vec<(i32, i32)>> = Vec::new();
 
     for event in rx {
         match event {
@@ -264,6 +365,7 @@ fn run(cell_w: i32) -> io::Result<&'static str> {
                 // The host lays the panel out again for the new grid.
                 panel = None;
                 pressed = None;
+                stroke = None;
                 send_hello(&text);
             }
             Event::Host(HostMsg::Page { id, status_left, status_right, blocks, wf, full }) => {
@@ -277,12 +379,13 @@ fn run(cell_w: i32) -> io::Result<&'static str> {
                 page::draw_blocks(&mut fb, &mut text, &blocks, antialias);
                 if let Some(p) = &panel {
                     fb.fill(page::panel_rect(&Grid::for_renderer(&text), p.top_row), WHITE);
-                    page::draw_panel(&mut fb, &mut text, &p.blocks, &p.keys);
+                    paint_panel(&mut fb, &mut text, p, &drawing, &recogniser);
                     pressed = None;
+                    stroke = None;
                 }
                 let draw_ms = start.elapsed().as_millis() as u32;
-                let refresh_ms = if full {
-                    refresh(&mut fb, Rect::SCREEN, Waveform::Gc16, UpdateMode::Full)
+                let marker = if full {
+                    fb.update(Rect::SCREEN, Waveform::Gc16, UpdateMode::Full)
                 } else {
                     // A whole-page change with DU or A2 in partial mode only
                     // drives the pixels whose value changed, and leaves the
@@ -293,9 +396,11 @@ fn run(cell_w: i32) -> io::Result<&'static str> {
                         PageWaveform::A2 => (Waveform::A2, UpdateMode::Full),
                         PageWaveform::Gc16 => (Waveform::Gc16, UpdateMode::Partial),
                     };
-                    refresh(&mut fb, Rect::SCREEN, waveform, mode)
+                    fb.update(Rect::SCREEN, waveform, mode)
                 };
-                send(&TabletMsg::Ack { id, draw_ms, refresh_ms });
+                // The waiter thread acknowledges when the panel has caught
+                // up, so the pen and keys stay live during the refresh.
+                let _ = pending_tx.send(Pending { id, draw_ms, since: Instant::now(), markers: marker.ok().into_iter().collect() });
             }
             Event::Host(HostMsg::Patch { id, mut rows, status, wf }) => {
                 // Rows under the panel stay covered.
@@ -320,37 +425,126 @@ fn run(cell_w: i32) -> io::Result<&'static str> {
                     markers.extend(fb.update(rect, waveform, UpdateMode::Partial).ok());
                 }
                 let draw_ms = start.elapsed().as_millis() as u32;
-                for m in markers {
-                    let _ = fb.wait(m);
-                }
-                send(&TabletMsg::Ack { id, draw_ms, refresh_ms: start.elapsed().as_millis() as u32 - draw_ms });
+                let _ = pending_tx.send(Pending { id, draw_ms, since: Instant::now(), markers });
             }
-            Event::Host(HostMsg::Panel { top_row, blocks, keys }) => {
+            Event::Host(HostMsg::Panel { top_row, blocks, keys, ink, card }) => {
                 let g = Grid::for_renderer(&text);
                 let top_row = top_row.clamp(0, g.rows);
                 // Clear whichever is taller, the old panel or the new one.
                 let old_top = panel.as_ref().map_or(g.rows, |p| p.top_row);
-                let rect = page::panel_rect(&g, old_top.min(top_row));
+                // The card fills the page area, so showing or removing it
+                // repaints everything below the status bar; the host then
+                // sends the page's rows again.
+                let had_card = panel.as_ref().is_some_and(|p| p.card);
+                let rect = if card || had_card { g.content_rect() } else { page::panel_rect(&g, old_top.min(top_row)) };
                 fb.fill(rect, WHITE);
-                page::draw_panel(&mut fb, &mut text, &blocks, &keys);
+                let new = Panel { top_row, blocks, keys, ink, card, rows: Vec::new() };
+                paint_panel(&mut fb, &mut text, &new, &drawing, &recogniser);
                 pressed = None;
-                panel = (top_row < g.rows).then_some(Panel { top_row, blocks, keys });
-                refresh(&mut fb, rect, Waveform::A2, UpdateMode::Full);
+                stroke = None;
+                panel = (top_row < g.rows).then_some(new);
+                let _ = fb.update(rect, Waveform::A2, UpdateMode::Full);
             }
-            Event::PointerDown(x, y) => {
+            Event::Host(HostMsg::PanelRows { rows }) => {
+                if let Some(p) = &mut panel {
+                    if let Some(rect) = page::draw_patch(&mut fb, &mut text, &rows, false) {
+                        let _ = fb.update(rect, Waveform::A2, UpdateMode::Partial);
+                    }
+                    for row in rows {
+                        p.rows.retain(|r| r.row != row.row);
+                        p.rows.push(row);
+                    }
+                }
+            }
+            Event::Host(HostMsg::Ink { op }) => {
+                let area = panel.as_ref().and_then(|p| p.ink).filter(|a| a.mode == InkMode::Draw);
+                match op {
+                    InkOp::Fetch => {
+                        // Relative to the drawing's own area if it is on
+                        // screen, otherwise to the whole screen.
+                        let r = area.map_or(Rect::SCREEN, |a| ink::ink_inner(&Grid::for_renderer(&text), &a));
+                        let flat: Vec<Vec<i32>> =
+                            drawing.iter().map(|s| s.iter().flat_map(|p| [p.0 - r.x, p.1 - r.y]).collect()).collect();
+                        send(&TabletMsg::Strokes { w: r.w, h: r.h, strokes: &flat });
+                    }
+                    InkOp::Undo | InkOp::Clear => {
+                        if op == InkOp::Undo {
+                            drawing.pop();
+                        } else {
+                            drawing.clear();
+                        }
+                        stroke = None;
+                        if let Some(a) = area {
+                            repaint_ink(&mut fb, &text, &a, &drawing, None);
+                        }
+                        send(&TabletMsg::Ink { strokes: drawing.len() });
+                    }
+                }
+            }
+            Event::PenDown(x, y) | Event::TouchDown(x, y) => {
                 let g = Grid::for_renderer(&text);
-                let hit = panel.as_ref().and_then(|p| {
-                    p.keys.iter().position(|k| {
-                        let r = page::key_rect(&g, k);
-                        x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
-                    })
-                });
+                let is_pen = matches!(event, Event::PenDown(..));
+                let inside = |r: Rect| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
+                let area = panel.as_ref().and_then(|p| p.ink);
+                if area.is_some_and(|a| inside(ink::ink_rect(&g, &a))) {
+                    // Only the pen writes; a finger or palm here is ignored.
+                    if is_pen {
+                        stroke = Some(vec![(x, y)]);
+                        ink_dirty = ink::draw_segment(&mut fb, (x, y), (x, y), ink::ink_inner(&g, &area.unwrap()));
+                        ink_flushed = Instant::now() - INK_FLUSH;
+                    }
+                    continue;
+                }
+                let hit = panel.as_ref().and_then(|p| p.keys.iter().position(|k| inside(page::key_rect(&g, k))));
                 if let (Some(i), Some(p), None) = (hit, &panel, pressed) {
                     show_key(&mut fb, &mut text, &p.keys[i], true);
                     pressed = Some((i, Instant::now()));
                 }
             }
-            Event::PointerUp => {
+            Event::PenMove(x, y) => {
+                let (Some(points), Some(area)) = (&mut stroke, panel.as_ref().and_then(|p| p.ink)) else { continue };
+                let last = *points.last().unwrap();
+                if last == (x, y) {
+                    continue;
+                }
+                points.push((x, y));
+                let g = Grid::for_renderer(&text);
+                let touched = ink::draw_segment(&mut fb, last, (x, y), ink::ink_inner(&g, &area));
+                ink_dirty = ink::union(ink_dirty, touched);
+                if ink_flushed.elapsed() >= INK_FLUSH {
+                    if let Some(r) = ink_dirty.take() {
+                        let _ = fb.update(r, Waveform::A2, UpdateMode::Partial);
+                    }
+                    ink_flushed = Instant::now();
+                }
+            }
+            Event::PenUp | Event::TouchUp => {
+                if let (Some(points), Some(area), true) = (stroke.take(), panel.as_ref().and_then(|p| p.ink), matches!(event, Event::PenUp)) {
+                    if let Some(r) = ink_dirty.take() {
+                        let _ = fb.update(r, Waveform::A2, UpdateMode::Partial);
+                    }
+                    let g = Grid::for_renderer(&text);
+                    if area.mode == InkMode::Draw {
+                        drawing.push(points);
+                        send(&TabletMsg::Ink { strokes: drawing.len() });
+                        continue;
+                    }
+                    let zone = if points[0].0 < ink::divider_x(&g, &area) { Zone::Letters } else { Zone::Digits };
+                    let as_f32: Vec<(f32, f32)> = points.iter().map(|p| (p.0 as f32, p.1 as f32)).collect();
+                    let name = match recogniser.recognise(&as_f32, zone) {
+                        Glyph::Named(name) => name,
+                        Glyph::Tap => "tap",
+                        Glyph::Unknown => "?",
+                    };
+                    send(&TabletMsg::Glyph { name });
+                    // Rub the stroke out: just the part of the box it crossed.
+                    let clip = ink::ink_inner(&g, &area);
+                    let mut scratch = rm1cc::fb::NullSurface;
+                    if let Some(r) = ink::draw_stroke(&mut scratch, &points, clip) {
+                        repaint_ink(&mut fb, &text, &area, &drawing, Some(r));
+                    }
+                    continue;
+                }
                 if let (Some((i, since)), Some(p)) = (pressed.take(), &panel) {
                     if let Some(key) = p.keys.get(i) {
                         if since.elapsed() < PRESS_CANCEL {

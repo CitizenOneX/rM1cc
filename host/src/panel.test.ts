@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { test } from "node:test";
-import { Panel, SOFT_ROWS, layoutPanel, wrap } from "./panel.ts";
+import { Panel, SOFT_ROWS, applyGlyph, inputLines, layoutPanel, layoutWriter, wrap } from "./panel.ts";
+import { strokesToPng } from "./png.ts";
+import { inflateSync } from "node:zlib";
 import type { HostMsg } from "./proto.ts";
 import type { Tablet } from "./tablet.ts";
 import { View } from "./view.ts";
@@ -31,13 +33,13 @@ test("wrap breaks at spaces and splits long words", () => {
 test("soft keys fill the bottom rows; a prompt stacks above them", () => {
   const idle = layoutPanel(48, 29, "Mode: default", null);
   assert.equal(idle.top_row, 27);
-  assert.deepEqual(idle.keys.map((k) => [k.id, k.col, k.w]), [["esc", 0, 12], ["mode", 12, 24], ["refresh", 36, 12]]);
+  assert.deepEqual(idle.keys.map((k) => [k.id, k.col, k.w]), [["esc", 0, 9], ["mode", 9, 21], ["refresh", 30, 9], ["write", 39, 9]]);
 
   const spec = { title: "Allow Bash?", body: "$ ls", layout: "row" as const, choices: [{ id: "1", label: "1 Allow once" }, { id: "3", label: "3 Deny" }] };
   const p = layoutPanel(48, 29, "Mode: default", { spec, seq: 7 });
   // rule + title + 1 body line + 3 key rows above the soft keys
   assert.equal(p.top_row, 27 - 6);
-  assert.deepEqual(p.keys.slice(3).map((k) => [k.id, k.col, k.row, k.w, k.h]), [["p7:1", 0, 24, 24, 3], ["p7:3", 24, 24, 24, 3]]);
+  assert.deepEqual(p.keys.slice(4).map((k) => [k.id, k.col, k.row, k.w, k.h]), [["p7:1", 0, 24, 24, 3], ["p7:3", 24, 24, 24, 3]]);
   for (const k of p.keys) assert.ok(k.col >= 0 && k.col + k.w <= 48 && k.row >= p.top_row && k.row + k.h <= 29);
 
   const long = layoutPanel(48, 29, "m", { spec: { ...spec, body: "word ".repeat(400) }, seq: 1 });
@@ -48,7 +50,7 @@ test("taps answer the open prompt; stale taps and dismissals do not", async () =
   const t = fake();
   const soft: string[] = [];
   const covered: number[] = [];
-  const panel = new Panel(t, (k) => soft.push(k), (n) => covered.push(n));
+  const panel = new Panel(t, { onSoftKey: (k) => soft.push(k), onCovered: (n) => covered.push(n), onSubmit: () => {} });
   t.hello();
   const spec = { title: "T", body: "b", layout: "row" as const, choices: [{ id: "1", label: "one" }, { id: "3", label: "three" }] };
   const first = panel.choose(spec);
@@ -60,6 +62,13 @@ test("taps answer the open prompt; stale taps and dismissals do not", async () =
   assert.equal(await first, "3");
   assert.equal(panel.promptOpen, false);
   assert.deepEqual(covered, [0, 6, 0]);
+  // The reference card hides the whole page; closing it uncovers only after the tablet is told.
+  t.emit("message", { t: "tap", key: "write" });
+  t.emit("message", { t: "tap", key: "w:help" });
+  assert.equal((t.sent.at(-1) as { card?: boolean }).card, true);
+  t.emit("message", { t: "tap", key: "w:help" });
+  t.emit("message", { t: "tap", key: "w:close" });
+  assert.deepEqual(covered, [0, 6, 0, 11, 27, 11, 0]);
 
   const second = panel.choose(spec);
   t.emit("message", { t: "tap", key: "p1:1" }); // the old prompt's key
@@ -88,4 +97,78 @@ test("the view leaves rows under a prompt alone and redraws them afterwards", ()
   assert.ok(after.t === "patch");
   assert.deepEqual(after.rows.map((r) => r.row), [6, 7, 8, 9]);
   assert.deepEqual(after.rows[2]!.line, [{ s: "new 8" }]);
+});
+
+test("strokes become text: shift, caps lock, backspace, tap for a full stop", () => {
+  let d = { text: "", shift: 0 as 0 | 1 | 2 };
+  const feed = (...names: string[]) => names.forEach((n) => (d = applyGlyph(d, n)));
+  feed("shift", "h", "i", "space", "?", "x", "back", "shift", "shift", "a", "b", "shift", "c", "tap", "7");
+  assert.equal(d.text, "Hi ABc.7");
+  assert.equal(applyGlyph(d, "enter").submit, true);
+  assert.equal(applyGlyph({ text: "é", shift: 0 }, "back").text, "");
+});
+
+test("the input rows show the tail of a long draft, with a cursor", () => {
+  assert.deepEqual(inputLines("hi", 10), ["> hi▌", ""]);
+  assert.deepEqual(inputLines("abcdefghijklmnopqrst", 10), ["… ijklmnop", "  qrst▌"]);
+});
+
+test("the writing panel: keys under the box, symbols replace the box", () => {
+  const abc = layoutWriter(48, 29, { mode: "abc", draft: { text: "", shift: 1 }, strokes: 0 });
+  assert.deepEqual(abc.ink, { row: 20, h: 7, mode: "graffiti" });
+  assert.equal(abc.top_row, 16);
+  assert.deepEqual(abc.keys.map((k) => k.id), ["w:close", "w:sym", "w:draw", "w:help", "w:back", "w:space", "w:send"]);
+  const header = abc.blocks[1]!;
+  assert.ok(header.k === "text" && header.lines[0]![0]!.s.endsWith("Abc") && header.lines[0]![0]!.s.startsWith("letters"));
+
+  const sym = layoutWriter(48, 29, { mode: "sym", draft: { text: "", shift: 0 }, strokes: 0 });
+  assert.equal(sym.ink, undefined);
+  assert.equal(sym.keys.filter((k) => k.id.startsWith("s:")).length, 32);
+  const draw = layoutWriter(48, 29, { mode: "draw", draft: { text: "", shift: 0 }, strokes: 2 });
+  assert.deepEqual(draw.ink, { row: 13, h: 14, mode: "draw" });
+  for (const l of [abc, sym, draw]) {
+    for (const k of l.keys) assert.ok(k.col >= 0 && k.col + k.w <= 48 && k.row >= l.top_row && k.row + k.h <= 29, k.id);
+  }
+});
+
+test("writing on the tablet: strokes, a symbol key, then Send", () => {
+  const t = fake();
+  const sent: [string, number[][] | null][] = [];
+  new Panel(t, { onSoftKey: () => {}, onCovered: () => {}, onSubmit: (text, strokes) => sent.push([text, strokes]) });
+  t.hello();
+  const say = (m: object) => t.emit("message", m);
+  say({ t: "glyph", name: "h" }); // panel closed: ignored
+  say({ t: "key", key: "home" });
+  for (const name of ["shift", "h", "i"]) say({ t: "glyph", name });
+  const rows = t.sent.at(-1)!;
+  assert.ok(rows.t === "panel_rows");
+  assert.deepEqual(rows.rows[0], { row: 18, line: [{ s: "> Hi▌" }] });
+  say({ t: "tap", key: "w:sym" });
+  say({ t: "tap", key: "s:?" });
+  say({ t: "tap", key: "w:send" });
+  assert.deepEqual(sent, [["Hi?", null]]);
+  assert.equal(t.sent.at(-1)!.t, "panel");
+
+  // With a drawing, Send first asks the tablet for the strokes.
+  say({ t: "tap", key: "write" });
+  say({ t: "tap", key: "w:draw" });
+  say({ t: "ink", strokes: 1 });
+  say({ t: "tap", key: "w:send" });
+  assert.deepEqual(t.sent.at(-1), { t: "ink", op: "fetch" });
+  say({ t: "strokes", w: 100, h: 100, strokes: [[1, 2, 30, 40]] });
+  assert.deepEqual(sent[1], ["", [[1, 2, 30, 40]]]);
+});
+
+test("strokes become a cropped PNG", () => {
+  assert.equal(strokesToPng([]), null);
+  const png = strokesToPng([[100, 100, 200, 100], [150, 50, 150, 150]])!;
+  assert.deepEqual([...png.subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const [w, h] = [png.readUInt32BE(16), png.readUInt32BE(20)];
+  assert.deepEqual([w, h], [149, 149]);
+  const idat = png.subarray(png.indexOf("IDAT") + 4, png.indexOf("IEND") - 8);
+  const raw = inflateSync(idat);
+  assert.equal(raw.length, (w + 1) * h);
+  const at = (x: number, y: number) => raw[y * (w + 1) + 1 + x];
+  assert.equal(at(74, 74), 0); // where the strokes cross
+  assert.equal(at(5, 5), 255);
 });

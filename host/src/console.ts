@@ -10,15 +10,19 @@
 // Ctrl+C interrupts a running turn; when idle, or pressed twice, it quits.
 // On the tablet: Left/Right turn pages, Left+Right held for 2 s closes the
 // tablet view. Soft keys: Esc (dismiss a prompt, else interrupt), Mode
-// (cycle the permission mode), Refresh (clean redraw).
+// (cycle the permission mode), Refresh (clean redraw), Write (or the Home
+// button): write a prompt by hand, or draw something for Claude to see.
+// Set RM1CC_KEEP_DRAWINGS=<folder> to keep a copy of each drawing sent.
 
 import * as readline from "node:readline";
-import { resolve } from "node:path";
+import { writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import type { PermissionMode, PermissionResult } from "@anthropic-ai/claude-agent-sdk";
 import { ApiKeyCredentialError, Session } from "./session.ts";
 import type { PermissionRequest } from "./session.ts";
 import { Panel, SOFT_ROWS } from "./panel.ts";
 import type { Choice, Prompt } from "./panel.ts";
+import { strokesToPng } from "./png.ts";
 import { Tablet } from "./tablet.ts";
 import { Transcript } from "./transcript.ts";
 import { View } from "./view.ts";
@@ -184,15 +188,25 @@ function setMode(next: PermissionMode): void {
 if (useTablet) {
   tablet = new Tablet();
   view = new View(tablet, () => ({ status: tabletStatus, rows: transcript.rows() }), "a2", SOFT_ROWS);
-  panel = new Panel(
-    tablet,
-    (key) => {
+  panel = new Panel(tablet, {
+    onSoftKey: (key) => {
       if (key === "refresh") view?.redraw();
       else if (key === "mode") setMode(MODES[(MODES.indexOf(mode) + 1) % MODES.length]!);
       else if (!panel?.dismiss() && busy) void session.interrupt();
     },
-    (rows) => view?.setCovered(rows),
-  );
+    onCovered: (rows) => view?.setCovered(rows),
+    onSubmit: (text, strokes) => {
+      const png = strokes && strokesToPng(strokes);
+      if (png && process.env.RM1CC_KEEP_DRAWINGS) {
+        const file = join(process.env.RM1CC_KEEP_DRAWINGS, `drawing-${Date.now()}.png`);
+        writeFileSync(file, png);
+        say(`[drawing saved to ${file}]`);
+      }
+      say(`[tablet] > ${text}${png ? " [+ drawing]" : ""}`);
+      handleLine(text, png ? [png] : []);
+    },
+  });
+  panel.setModeLabel(`Mode: ${mode}`);
   tablet.on("message", (m) => {
     if (m.t === "hello") {
       say(`[tablet] cell ${m.cell_w}x${m.cell_h} px, grid ${m.cols}x${m.rows}`);
@@ -264,8 +278,12 @@ rl.on("line", (line) => {
     answer(line);
     return;
   }
-  const text = line.trim();
-  if (text === "") return;
+  handleLine(line.trim());
+});
+
+/** A prompt or command, typed on the Mac or written on the tablet. */
+function handleLine(text: string, images: Buffer[] = []): void {
+  if (text === "" && images.length === 0) return;
   if (text === "/quit" || text === "/exit") return void session.close();
   if (text === "/stop") return void session.interrupt();
   if (text.startsWith("/mode ")) {
@@ -273,11 +291,11 @@ rl.on("line", (line) => {
   }
   if (text.startsWith("/")) return say(`[unknown command ${text.split(" ")[0]}; commands: /mode /stop /quit]`);
   busy = true;
-  transcript.addUser(text);
+  transcript.addUser(images.length > 0 ? `${text}${text ? " " : ""}[drawing]` : text);
   tabletStatus = "working…";
   view?.showLatest();
-  session.send(text);
-});
+  session.send(text, images);
+}
 // Ctrl+C: interrupt a running turn; when idle (or pressed twice), quit.
 let lastSigint = 0;
 rl.on("SIGINT", () => {

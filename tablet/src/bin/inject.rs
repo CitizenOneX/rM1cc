@@ -4,6 +4,8 @@
 //!
 //!   inject touch X Y [HOLD_MS]
 //!   inject pen X,Y X,Y ... [--step-ms N]     one stroke through the points
+//!   inject glyph NAME X Y SIZE               a handwriting template (e.g. a, 7,
+//!                                            space) drawn in a SIZE box at X,Y
 //!
 //! Nothing is installed or changed; the events are indistinguishable from
 //! real ones while this runs.
@@ -83,8 +85,19 @@ fn main() {
             }
             pen(&points, step_ms)
         }
+        Some("glyph") if args.len() == 5 => {
+            let (x, y, size) = (num(&args[2]) as f32, num(&args[3]) as f32, num(&args[4]) as f32);
+            let r = rm1cc::graffiti::Recogniser::builtin();
+            match r.templates.iter().find(|t| t.name == args[1]) {
+                Some(t) => {
+                    let points: Vec<(i32, i32)> = t.path.iter().map(|p| ((x + p.0 * size) as i32, (y + p.1 * size) as i32)).collect();
+                    pen(&points, 3)
+                }
+                None => Err(io::Error::new(io::ErrorKind::NotFound, format!("no template named {}", args[1]))),
+            }
+        }
         _ => {
-            eprintln!("usage: inject touch X Y [HOLD_MS] | inject pen X,Y X,Y ... [--step-ms N]");
+            eprintln!("usage: inject touch X Y [HOLD_MS] | inject pen X,Y X,Y ... [--step-ms N] | inject glyph NAME X Y SIZE");
             std::process::exit(2);
         }
     };
