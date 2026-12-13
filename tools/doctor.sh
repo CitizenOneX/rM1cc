@@ -59,5 +59,19 @@ ok "battery $batt%"
 df=$(ssh -o BatchMode=yes "$HOST" 'df -h /home | tail -n 1' | awk '{print $4}')
 ok "free space on /home: $df"
 
+# Optional: starting from the tablet, and Tailscale. Reported, never a failure.
+echo "Starting from the tablet (optional):"
+note() { printf '  --    %s\n' "$1"; }
+remote=$(ssh -o BatchMode=yes "$HOST" 'systemctl is-active rm1cc-starter; systemctl is-active rm1cc-tailscaled; D=/home/root/rm1cc/tailscale; [ -x $D/tailscale ] && $D/tailscale --socket=$D/tailscaled.sock ip -4 2>/dev/null | head -n 1' | tr '\n' ' ')
+set -- $remote
+[ "${1:-}" = active ] && ok "the button listener is running (hold Left+Right for 2 s)" || note "button listener not set up (tools/setup-remote-start.sh)"
+if nc -z -G 2 localhost 22 2>/dev/null; then ok "the Mac accepts SSH (Remote Login)"; else note "Remote Login is off on the Mac, so the tablet cannot ask it to start"; fi
+grep -q " rm1cc-tablet\$" "$HOME/.ssh/authorized_keys" 2>/dev/null && ok "the tablet's key is authorised for the start command only" || note "the tablet's key is not authorised on the Mac"
+if [ "${2:-}" = active ]; then
+  [ -n "${3:-}" ] && ok "Tailscale on the tablet: $3" || note "Tailscale is running on the tablet but not signed in"
+else
+  note "Tailscale is not set up on the tablet (tools/setup-tailscale.sh)"
+fi
+
 [ "$fail" = 0 ] && echo "All good." || echo "Something needs attention (see WARN above)."
 exit $fail

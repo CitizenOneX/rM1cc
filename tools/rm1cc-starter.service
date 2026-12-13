@@ -1,0 +1,13 @@
+# Installed in /etc/systemd/system by tools/setup-remote-start.sh. Listens for Left+Right held for 2 seconds and
+# asks the Mac to start a Claude session on this tablet.
+[Unit]
+Description=rM1cc: start a Claude session from the tablet's buttons
+RequiresMountsFor=/home
+
+[Service]
+ExecStart=/home/root/rm1cc/starter
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

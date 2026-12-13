@@ -54,10 +54,14 @@ export class Tablet extends EventEmitter<Events> {
     if (this.#retry) clearTimeout(this.#retry);
     this.#retry = null;
     this.#wanted = true;
+    // RM1CC_HOSTNAME: the same tablet at another address (Wi-Fi, Tailscale).
+    // Everything else, and the host key it must show, come from the alias.
+    const at = process.env.RM1CC_HOSTNAME;
+    const elsewhere = at ? ["-o", `HostName=${at}`, "-o", `HostKeyAlias=${process.env.RM1CC_HOSTKEY ?? "10.11.99.1"}`] : [];
     const child = spawn(
       "ssh",
       // ServerAlive*: notice a link that died silently (Wi-Fi, a pulled cable) within about 15 s.
-      ["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3", this.#host, "/home/root/rm1cc/launch", "rm1cc"],
+      ["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3", ...elsewhere, this.#host, "/home/root/rm1cc/launch", "rm1cc"],
       { stdio: ["pipe", "pipe", "pipe"] },
     );
     this.#child = child;

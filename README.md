@@ -74,6 +74,28 @@ each. What you teach with Fix is kept on the tablet in
 `/home/root/rm1cc/graffiti-user.txt` in the same format; delete a line (or
 the file) there to forget it.
 
+## Starting from the tablet
+
+Set up once with `tools/setup-remote-start.sh`, and turn on Remote Login on
+the Mac (System Settings > General > Sharing). Then, while the tablet shows
+its own interface, hold **Left + Right** for two seconds: a line at the top
+says it is asking the Mac, and a few seconds later the start list appears.
+The same hold leaves again, which also ends the program on the Mac. Its
+output goes to `~/Library/Logs/rm1cc.log`.
+
+How it works: a small service on the tablet watches the buttons and calls
+the Mac over SSH with a key that is allowed to run one command there and
+nothing else. The Mac then connects back to the tablet as usual.
+
+Away from the cable, both ends need to be on the same Tailscale network:
+`tools/setup-tailscale.sh` installs it on the tablet and prints how to sign
+in. Then add the Mac's Tailscale name to `MAC_ADDRS` in
+`/home/root/rm1cc/mac.conf` on the tablet as `ts:NAME`, for example
+`MAC_ADDRS="10.11.99.2 ts:mac-mini"`.
+
+Both scripts take `--remove`. A reMarkable system update may delete the two
+unit files from `/etc/systemd/system`; run the scripts again afterwards.
+
 ## In the terminal
 
 Type a prompt and press Enter. Commands: `/mode <default|acceptEdits|plan>`,

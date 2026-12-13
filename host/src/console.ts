@@ -6,6 +6,8 @@
 //   node src/console.ts [--tablet] [--continue] [--pick] [working-directory]
 //
 // --continue picks up the most recent conversation in that directory.
+// --headless: no terminal; the tablet is the only front end, and the
+// program ends when the tablet leaves (used when the tablet starts it).
 // --pick starts with a list, here and on the tablet: recent sessions on
 // this Mac to pick up, and folders to start a new one in (theirs, plus any
 // listed one per line in ~/.config/rm1cc/folders).
@@ -38,6 +40,7 @@ import { View } from "./view.ts";
 
 const argv = process.argv.slice(2);
 const useTablet = argv.includes("--tablet");
+const headless = argv.includes("--headless");
 let cwd = resolve(argv.find((a) => !a.startsWith("--")) ?? process.cwd());
 const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
 
@@ -285,7 +288,11 @@ function startTablet(): void {
     } else if (m.t === "log") say(`[tablet log] ${m.msg}`);
   });
   tablet.on("down", (why) => say(`[tablet] link lost (${why}); retrying. The conversation carries on here.`));
-  tablet.on("close", (why) => say(`[tablet closed] ${why}. Type /tablet to connect again.`));
+  tablet.on("close", (why) => {
+    say(`[tablet closed] ${why}.${headless ? "" : " Type /tablet to connect again."}`);
+    // With no terminal there is nobody left to talk to.
+    if (headless) live ? session.close() : process.exit(0);
+  });
 }
 if (useTablet) startTablet();
 const setStatus = (text: string) => {
@@ -328,7 +335,7 @@ rl.on("SIGINT", () => {
   say("[interrupting; Ctrl+C again to quit]");
   void interrupt();
 });
-rl.on("close", () => (live ? session.close() : process.exit(0)));
+if (!headless) rl.on("close", () => (live ? session.close() : process.exit(0)));
 
 let resume: string | undefined;
 if (argv.includes("--pick")) {
