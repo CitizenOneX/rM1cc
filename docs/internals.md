@@ -175,8 +175,10 @@ events to the rest of the host.
   (`GET /v1/code/sessions`), and starts one with `POST /v1/code/sessions`,
   naming the account's cloud environment (found in
   `/v1/environment_providers`) and passing the note about the tablet as
-  `append_system_prompt`. Nothing on the Mac records them, so their earlier
-  messages are not shown.
+  `append_system_prompt`. Nothing on the Mac records them: opening one
+  reads its earlier messages from the service's stored events
+  (`GET /v1/code/sessions/<id>/events?limit=1000`, newest first; 1000 is
+  the most it gives) and shows the last 30 prompts and replies.
 - **Sessions run here, with Remote Control** (`host/src/worker.ts`). When
   Claude Code's `remoteControlAtStartup` setting is on, the host also
   becomes the Remote Control worker of each session it runs, through the

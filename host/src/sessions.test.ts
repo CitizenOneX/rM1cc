@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { homedir } from "node:os";
 import { test } from "node:test";
-import { ago, kebab, namePrefix, place, topicWords, repoPlace, tail, tilde } from "./sessions.ts";
+import { ago, kebab, namePrefix, pastOf, place, topicWords, repoPlace, tail, tilde } from "./sessions.ts";
 
 test("ages, folder tails and project names", () => {
   const now = 1_000_000_000_000;
@@ -43,4 +43,30 @@ test("folders for a new session: pinned, then Remote Control servers, then recen
     (p) => p !== "/p/gone",
   );
   assert.deepEqual(got, ["/p/pinned", "/p/rc-a", "/p/rc-b", "/p/recent"]);
+});
+
+test("stored messages become the conversation: prompts and replies, no tool traffic", () => {
+  const past = pastOf([
+    { type: "system" },
+    { type: "user", message: { role: "user", content: "first question" } },
+    { type: "assistant", message: { content: [{ type: "thinking", thinking: "" }] } },
+    { type: "assistant", message: { content: [{ type: "tool_use", id: "t", name: "Bash", input: {} }] } },
+    { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t", content: "ok" }] } },
+    { type: "assistant", message: { content: [{ type: "text", text: "part one" }] } },
+    { type: "assistant", message: { content: [{ type: "text", text: "part two" }] } },
+    { type: "assistant", parent_tool_use_id: "t", message: { content: [{ type: "text", text: "a subagent" }] } },
+    { type: "user", isSynthetic: true, message: { content: "a note from the harness" } },
+    { type: "user", message: { content: "<system-reminder>x</system-reminder>" } },
+    { type: "result" },
+    { type: "user", message: { role: "user", content: "second question" } },
+  ]);
+  assert.deepEqual(
+    past.map((p) => [p.role, p.text]),
+    [
+      ["user", "first question"],
+      ["assistant", "part one\n\npart two"],
+      ["user", "second question"],
+    ],
+  );
+  assert.equal(pastOf(Array.from({ length: 50 }, (_, i) => ({ type: "user", message: { content: `q${i}` } })), 30).length, 30);
 });

@@ -129,8 +129,8 @@ Mac. It cannot see the Mac's files or tools, which suits questions and
 learning; the Mac is still needed, as it carries the conversation to the
 tablet. The session also appears on claude.ai and the phone, and open cloud
 sessions from the last 7 days are on the start list, marked **cloud**.
-Opening one of those shows new messages only, not its earlier ones. A new
-one is named for when it began (`cloud-14dec-0312`); "Name this session"
+Opening one of those shows its earlier messages (the last 30), read from
+the service. A new one is named for when it began (`cloud-14dec-0312`); "Name this session"
 renames it, on claude.ai too. It
 needs a cloud environment on the account (claude.ai/code makes one the
 first time it is used).
